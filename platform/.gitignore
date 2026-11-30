@@ -30,3 +30,4 @@ releases/
 *.gpkg
 .venv-test
 .venv
+apps/api/.local-build-ca/

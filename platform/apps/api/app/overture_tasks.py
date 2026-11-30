@@ -455,11 +455,26 @@ def _existing_provider_match(db, row, candidate=None):
         provider_name_key = normalise_identity_name(provider.trading_name)
         purl = _https_website(provider.website) or ""
         pdomain = (urllib.parse.urlsplit(purl).hostname or "").lower().removeprefix("www.")
+        # Funeral-sector names often add or omit generic descriptors (for
+        # example, "Fenix Funeral" / "Fenix Funeral Services"). Only use this
+        # canonical form together with the same first-party domain to identify
+        # a shared provider. A shared host alone is not a conflict: larger
+        # groups (such as Dignity) host distinct funeral-home brands.
+        def provider_identity_key(value):
+            generic_tokens = {
+                "and", "the", "funeral", "director", "directors", "service",
+                "services", "undertaker", "undertakers", "limited", "ltd",
+            }
+            tokens = re.findall(r"[a-z0-9]+", str(value or "").lower())
+            return "".join(token for token in tokens if token not in generic_tokens)
+
         same_name = bool(name_key and provider_name_key == name_key)
+        same_brand = bool(
+            name_key and provider_name_key
+            and provider_identity_key(row.get("name")) == provider_identity_key(provider.trading_name)
+        )
         same_domain = bool(domain and pdomain and (domain == pdomain or domain.endswith("." + pdomain) or pdomain.endswith("." + domain)))
-        if same_name or same_domain:
-            if not (same_name and same_domain):
-                return True, None
+        if same_domain and (same_name or same_brand):
             # Same provider identity and official domain: a distinct verified
             # postcode can be added as a new branch. Existing branch locations
             # are never overwritten or merged.
@@ -469,6 +484,10 @@ def _existing_provider_match(db, row, candidate=None):
                         return False, provider
                     return True, None
             return False, provider
+        if same_name and not same_domain:
+            # Exact name with an unrelated official domain is an identity
+            # collision that needs review before linking.
+            return True, None
     branches = db.query(Branch).join(Provider)
     if provider_type:
         branches = branches.filter(Provider.provider_type == provider_type)
