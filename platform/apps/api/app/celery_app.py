@@ -28,3 +28,10 @@ celery_app.conf.beat_schedule = {
         "options": {"expires": 60 * 60 * 12},
     },
 } if settings.overture_feed_enabled and settings.overture_scheduled_tasks_enabled else {}
+
+if settings.overture_auto_publish:
+    celery_app.conf.beat_schedule["overture-publication-sweep"] = {
+        "task": "everguide.overture.schedule_publication",
+        "schedule": crontab(minute="*/30"),
+        "options": {"expires": 25 * 60},
+    }

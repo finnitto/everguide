@@ -15,9 +15,11 @@ class Settings(BaseSettings):
     brave_search_api_key: str = ""
     search_provider: str = "brave"
     auto_approve_providers: bool = False
+    # Kept separate from the legacy Companies House approval switch.
+    # Publication remains disabled until the Overture workflow explicitly opts in.
+    overture_auto_publish: bool = False
     auto_approval_min_confidence: float = 0.94
-    # Process each completed Overture import; this does not publish providers
-    # while auto_approve_providers remains false.
+    # Process each completed Overture import independently of publication.
     overture_auto_process: bool = True
     overture_feed_enabled: bool = True
     overture_scheduled_tasks_enabled: bool = False

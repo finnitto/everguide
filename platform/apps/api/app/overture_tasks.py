@@ -23,7 +23,7 @@ from collections import Counter
 from difflib import SequenceMatcher
 from datetime import datetime, timezone, timedelta
 
-from sqlalchemy import func
+from sqlalchemy import func, text
 
 from app.celery_app import celery_app
 from app.config import settings
@@ -42,6 +42,83 @@ from app.pricing_enrichment import (
     queue_overture_candidate_for_pricing,
     dispatch_queued_price_enrichment,
 )
+
+
+@celery_app.task(name="everguide.overture.publish_drafts", bind=True)
+def publish_overture_drafts(self, run_id: int):
+    """Reassess and publish the snapshot of drafts in a tracked run."""
+    from app.overture_publication import lookup_postcodes, publish_eligible_draft
+    from app.routers.overture import _publication_decision
+
+    db = SessionLocal()
+    try:
+        while True:
+            run = db.query(OvertureImportRun).filter_by(id=run_id).with_for_update().one()
+            if run.status in {"completed", "failed"}:
+                return {"status": run.status, "run_id": run_id}
+            if not settings.overture_auto_publish:
+                raise RuntimeError("Overture automatic publication is disabled")
+            meta = dict((run.outcomes or {}).get("_meta") or {})
+            ids = [int(value) for value in meta.get("candidate_ids", [])]
+            offset = int(run.records_processed or 0)
+            batch = ids[offset:offset + 50]
+            if not batch:
+                run.status = "completed"
+                run.completed_at = _now()
+                db.commit()
+                return {"status": "completed", "run_id": run_id}
+            run.status = "processing"
+            run.started_at = run.started_at or _now()
+            # Serialise publication runs and lock each candidate before the
+            # final assessment and write, including its linked records.
+            db.execute(text("SELECT pg_advisory_xact_lock(196512031)"))
+            candidates = db.query(OvertureCandidate).filter(OvertureCandidate.id.in_(batch)).order_by(OvertureCandidate.id).with_for_update().all()
+            postcode_results = lookup_postcodes([c.postcode for c in candidates])
+            outcomes = dict(run.outcomes or {})
+            for candidate in candidates:
+                provider = db.query(Provider).filter_by(id=candidate.provider_id).with_for_update().one_or_none()
+                branch = db.query(Branch).filter_by(id=candidate.branch_id).with_for_update().one_or_none()
+                decision = _publication_decision(db, candidate, postcode_results)
+                if decision["eligible"] and not candidate.provider_id and not candidate.branch_id:
+                    row = _normalised_assessment_row(dict(candidate.raw_data or {}))
+                    provider, branch, draft_error = _ensure_overture_draft_branch(db, candidate, row, row.get("website"))
+                    if draft_error:
+                        decision["reasons"].append(draft_error)
+                published = publish_eligible_draft(db, candidate, provider, branch, decision["reasons"], enabled=settings.overture_auto_publish)
+                key = "published" if published else "held"
+                outcomes[key] = int(outcomes.get(key, 0)) + 1
+                assessment = dict(candidate.assessment or {})
+                assessment["outcome"] = candidate.outcome
+                assessment["publication_gate"] = {"status": key, "reasons": decision["reasons"], "run_id": run_id, "checked_at": _now().isoformat()}
+                candidate.assessment = assessment
+            outcomes["missing"] = int(outcomes.get("missing", 0)) + len(batch) - len(candidates)
+            run.records_processed = offset + len(batch)
+            run.outcomes = outcomes
+            db.commit()
+    except Exception as exc:
+        db.rollback()
+        run = db.get(OvertureImportRun, run_id)
+        if run:
+            run.status = "failed"
+            run.error_message = str(exc)[:1000]
+            run.completed_at = _now()
+            db.commit()
+        raise
+    finally:
+        db.close()
+
+
+@celery_app.task(name="everguide.overture.schedule_publication")
+def schedule_overture_publication():
+    """Queue the same tracked publication workflow used by administrators."""
+    if not settings.overture_auto_publish:
+        return {"status": "disabled"}
+    from app.routers.overture import start_publication_run
+    db = SessionLocal()
+    try:
+        return start_publication_run(reviewer="system:overture_publication", db=db)
+    finally:
+        db.close()
 
 ONS_QUERY_URL = (
     "https://services1.arcgis.com/ESMARspQHYMw9BZ9/arcgis/rest/services/"
@@ -520,7 +597,7 @@ def _ensure_overture_draft_branch(db, candidate, row, website_url):
         provider = Provider(
             trading_name=str(row["name"])[:240],
             display_name=str(row["name"])[:240],
-            website=str(website_url)[:500],
+            website=str(website_url)[:500] if website_url else None,
             provider_type=provider_type,
             status="draft",
             verification_status="unverified",
@@ -535,7 +612,7 @@ def _ensure_overture_draft_branch(db, candidate, row, website_url):
         town_city=town[:120],
         postcode=postcode[:12],
         telephone=str(row.get("phone") or "")[:40] or None,
-        website=str(website_url)[:500],
+        website=str(website_url)[:500] if website_url else None,
         latitude=_float_or_none(row.get("latitude")),
         longitude=_float_or_none(row.get("longitude")),
         status="draft",
@@ -1050,7 +1127,9 @@ def process_overture_candidates(self, run_id: int | None = None, limit: int = 20
                 geography_scope=geography_scope, auto_approval_enabled=False,
                 minimum_confidence=settings.auto_approval_min_confidence,
             )
-            automatic_publication_allowed = settings.auto_approve_providers
+            # Publication is performed only by the Overture publication task,
+            # after the postcode and draft-branch checks have completed.
+            automatic_publication_allowed = False
             manual_enrichment_approval = dict(previous_evidence.get("enrichment_approval") or {})
             manually_approved = manual_enrichment_approval.get("status") == "approved_by_reviewer"
             if classification["outcome"] == "excluded":
@@ -1076,10 +1155,7 @@ def process_overture_candidates(self, run_id: int | None = None, limit: int = 20
                 # positive identity conflict. Explicit same-branch conflicts
                 # below still route the candidate to manual review.
                 verified_first_party = site_is_reachable
-                automatic_publication_allowed = (
-                    settings.auto_approve_providers
-                    and (not site_is_reachable or site_identity_matches)
-                )
+                automatic_publication_allowed = False
                 # Companies House is deliberately not consulted by this Overture
                 # assessment path. Overture is the import and branch-identity source.
                 conflict_codes = []
@@ -1172,7 +1248,7 @@ def process_overture_candidates(self, run_id: int | None = None, limit: int = 20
                     auto_approval_enabled=automatic_publication_allowed,
                     hold_reason=(
                         "automatic_publication_disabled"
-                        if not settings.auto_approve_providers
+                        if not automatic_publication_allowed
                         else "first_party_identity_not_verified"
                     ),
                 )

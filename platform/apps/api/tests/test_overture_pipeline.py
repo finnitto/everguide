@@ -115,7 +115,7 @@ def test_import_persists_overture_provenance_and_is_idempotent(monkeypatch):
     db.close(); engine.dispose()
 
 
-def test_pipeline_publishes_only_when_independent_evidence_and_boundary_pass(monkeypatch, tmp_path):
+def test_legacy_switch_does_not_publish_overture_drafts(monkeypatch, tmp_path):
     engine, factory = _session_factory()
     monkeypatch.setattr(overture_tasks, "SessionLocal", factory)
     monkeypatch.setattr(overture_tasks, "ONS_BOUNDARY_CACHE_DIR", tmp_path)
@@ -142,25 +142,24 @@ def test_pipeline_publishes_only_when_independent_evidence_and_boundary_pass(mon
     db.commit(); candidate_id = candidate.id; db.close()
 
     result = overture_tasks.process_overture_candidates.run(None, 250)
-    assert result["outcomes"] == {"auto_approved_published": 1}
+    assert result["outcomes"] == {"enrichment_approved": 1}
     db = factory()
     candidate = db.get(OvertureCandidate, candidate_id)
-    assert candidate.outcome == "auto_approved_published"
+    assert candidate.outcome == "enrichment_approved"
     pricing_enrichment = candidate.first_party_evidence["pricing_enrichment"]
     assert pricing_enrichment["status"] == "queued"
-    assert pricing_enrichment["trigger"] == "automatic_approval"
+    assert pricing_enrichment["trigger"] == "automatic_overture_enrichment_approval"
     provider = db.get(Provider, candidate.provider_id)
     branch = db.get(Branch, candidate.branch_id)
-    assert provider.status == "published" and provider.verification_status == "approved"
-    assert branch.status == "published" and branch.postcode == "RM18 7QX"
+    assert provider.status == "draft"
+    assert branch.status == "draft" and branch.postcode == "RM18 7QX"
     assert branch.address_line_1 == "1 High Street" and branch.town_city == "Tilbury"
     assert branch.latitude == 1.0 and branch.longitude == 1.0
-    assert db.query(SourceObservation).filter_by(source_type="provider_owned_website_structured_data", review_status="accepted").count() == 1
-    assert db.query(AuditEvent).filter_by(entity_type="provider", action="auto_approved_published").count() == 1
+    assert db.query(AuditEvent).filter_by(action="auto_approved_published").count() == 0
     db.close(); engine.dispose()
 
 
-def test_overture_location_can_publish_without_a_website(monkeypatch, tmp_path):
+def test_website_exception_can_be_assessed_for_publication_independently(monkeypatch, tmp_path):
     engine, factory = _session_factory()
     monkeypatch.setattr(overture_tasks, "SessionLocal", factory)
     monkeypatch.setattr(overture_tasks, "ONS_BOUNDARY_CACHE_DIR", tmp_path)
@@ -176,13 +175,17 @@ def test_overture_location_can_publish_without_a_website(monkeypatch, tmp_path):
     db.add(candidate); db.commit(); candidate_id = candidate.id; db.close()
 
     result = overture_tasks.process_overture_candidates.run(None, 20)
-    assert result["outcomes"] == {"auto_approved_published": 1}
+    assert result["outcomes"] == {"exception_review": 1}
     db = factory()
     candidate = db.get(OvertureCandidate, candidate_id)
-    branch = db.get(Branch, candidate.branch_id)
-    provider = db.get(Provider, candidate.provider_id)
-    assert provider.status == "published"
-    assert provider.website is None
+    from app.routers.overture import _publication_decision
+    from app.overture_publication import publish_eligible_draft
+    decision = _publication_decision(db, candidate, {"RM18 7QX": {"country": "England", "latitude": 1.0, "longitude": 1.0}})
+    assert decision["eligible"] is True
+    provider, branch, error = overture_tasks._ensure_overture_draft_branch(db, candidate, overture_tasks._normalised_assessment_row(raw), None)
+    assert error is None and provider.website is None and branch.website is None
+    assert publish_eligible_draft(db, candidate, provider, branch, decision["reasons"], enabled=True)
+    assert provider.status == branch.status == "published"
     assert branch.address_line_1 == "1 High Street"
     assert branch.town_city == "Tilbury"
     assert branch.postcode == "RM18 7QX"
@@ -575,7 +578,7 @@ def test_reviewer_can_approve_overture_exception_for_enrichment_without_publicat
     db.close(); engine.dispose()
 
 
-def test_publication_records_roll_back_together_if_first_party_evidence_flush_fails(monkeypatch, tmp_path):
+def test_draft_creation_rolls_back_when_approval_audit_flush_fails(monkeypatch, tmp_path):
     engine, factory = _session_factory()
     monkeypatch.setattr(overture_tasks, "SessionLocal", factory)
     monkeypatch.setattr(overture_tasks, "ONS_BOUNDARY_CACHE_DIR", tmp_path)
@@ -599,13 +602,13 @@ def test_publication_records_roll_back_together_if_first_party_evidence_flush_fa
     db.add(candidate); db.commit(); candidate_id = candidate.id; db.close()
 
     def fail_on_first_party_evidence(session, flush_context, instances):
-        if any(isinstance(item, SourceObservation) and item.source_type == "provider_owned_website_structured_data"
+        if any(isinstance(item, AuditEvent) and item.action == "enrichment_approved"
                for item in session.new):
-            raise RuntimeError("injected first-party evidence flush failure")
+            raise RuntimeError("injected approval audit flush failure")
 
     event.listen(factory.class_, "before_flush", fail_on_first_party_evidence)
     try:
-        with pytest.raises(RuntimeError, match="injected first-party evidence flush failure"):
+        with pytest.raises(RuntimeError, match="injected approval audit flush failure"):
             overture_tasks.process_overture_candidates.run(None, 20)
     finally:
         event.remove(factory.class_, "before_flush", fail_on_first_party_evidence)

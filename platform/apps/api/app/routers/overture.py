@@ -2,11 +2,13 @@ from datetime import datetime, timezone
 from collections import Counter
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, distinct
+from sqlalchemy import func, distinct, text
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.config import settings
-from app.models import OvertureCandidate, OvertureImportRun, Provider, AuditEvent
+from app.models import OvertureCandidate, OvertureImportRun, Provider, Branch, AuditEvent
+from app.overture_approval import assess_overture_candidate
+from app.overture_publication import lookup_postcodes, postcode_location_reason
 from app.pricing_enrichment import (
     PRICE_PARSER_VERSION,
     queue_approved_overture_candidates_for_pricing,
@@ -16,6 +18,8 @@ from app.pricing_enrichment import (
 from app.overture_tasks import (
     process_overture_candidates, _is_non_first_party_url, _normalised_assessment_row,
     _overture_website_urls,
+    _overture_identity_collision_flags, _existing_provider_match,
+    publish_overture_drafts,
 )
 from app.candidate_quality import OVERTURE_IMPORT_SERVICE_TYPES, classify_service
 from app.overture_feed import poll_latest_overture_release
@@ -37,6 +41,106 @@ class EnrichmentApprovalPayload(BaseModel):
 class FailedPriceRetryPayload(BaseModel):
     source_run_id: int = Field(gt=0)
     recheck_no_price_sample: bool = False
+
+
+@router.get("/publication/preview")
+def preview_publication(after_id: int = 0, limit: int = 100, db: Session = Depends(get_db)):
+    """Preview linked drafts without changing candidates or provider records."""
+    if not 1 <= limit <= 100 or after_id < 0:
+        raise HTTPException(400, "limit must be 1–100 and after_id must be non-negative")
+    candidates = (db.query(OvertureCandidate)
+        .filter(OvertureCandidate.id > after_id, OvertureCandidate.outcome.in_(["enrichment_approved", "exception_review"]))
+        .order_by(OvertureCandidate.id).limit(limit).all())
+    postcodes = lookup_postcodes([c.postcode for c in candidates])
+    items = [_publication_decision(db, candidate, postcodes) for candidate in candidates]
+    return {"items": items, "checked": len(items),
+            "eligible": sum(1 for item in items if item["eligible"]),
+            "next_after_id": candidates[-1].id if len(candidates) == limit else None}
+
+
+def _publication_decision(db, candidate, postcodes):
+    """Use the same eligibility rules for previews and publication writes."""
+    return _publication_decisions(db, [candidate], postcodes)[0]
+
+
+def _publication_decisions(db, candidates, postcodes):
+    items = []
+    for candidate in candidates:
+        raw = dict(candidate.raw_data or {})
+        row = _normalised_assessment_row(raw)
+        evidence = dict(candidate.first_party_evidence or {})
+        scope = str(raw.get("geography_scope") or "thurrock").lower()
+        point = evidence.get("point_in_scope")
+        duplicate, coordinate_conflict = _overture_identity_collision_flags(db, candidate)
+        existing_conflict, parent = _existing_provider_match(db, row, candidate=candidate)
+        assessment = assess_overture_candidate(
+            row, first_party_evidence=evidence,
+            point_in_england=point if scope == "england" else None,
+            point_in_thurrock=point if scope != "england" else None,
+            geography_scope=scope, duplicate_conflict=duplicate,
+            location_conflict=coordinate_conflict, existing_provider_conflict=existing_conflict,
+        )
+        reasons = [r for r in assessment.get("reasons", "").split(";") if r]
+        website_only_exception = (candidate.outcome == "exception_review" and
+            set(filter(None, str((candidate.assessment or {}).get("reasons") or "").split(";"))) == {"overture_first_party_website_unavailable"})
+        if (candidate.status != candidate.outcome or
+                not (candidate.outcome == "enrichment_approved" or website_only_exception)):
+            reasons.append("candidate_no_longer_eligible_for_publication")
+        postcode_key = " ".join(str(candidate.postcode or "").upper().split())
+        location_reason = postcode_location_reason(raw, postcodes.get(postcode_key))
+        if location_reason:
+            reasons.append(location_reason)
+        if "".join(str(raw.get("postcode") or "").upper().split()) != "".join(str(candidate.postcode or "").upper().split()):
+            reasons.append("candidate_source_postcode_mismatch")
+        provider = db.get(Provider, candidate.provider_id) if candidate.provider_id else None
+        branch = db.get(Branch, candidate.branch_id) if candidate.branch_id else None
+        if not provider and not branch and not candidate.provider_id and not candidate.branch_id:
+            if parent and parent.status not in {"draft", "published"}:
+                reasons.append("provider_or_branch_not_publishable")
+        elif not provider or not branch or branch.provider_id != provider.id:
+            reasons.append("linked_draft_missing_or_inconsistent")
+        elif provider.status not in {"draft", "published"} or branch.status not in {"draft", "published"}:
+            reasons.append("provider_or_branch_not_publishable")
+        if provider and provider.provider_type != OVERTURE_IMPORT_SERVICE_TYPES.get(assessment.get("service_class")):
+            reasons.append("provider_service_class_mismatch")
+        items.append({"candidate_id": candidate.id, "name": candidate.candidate_name,
+                      "postcode": candidate.postcode, "eligible": not reasons,
+                      "reasons": list(dict.fromkeys(reasons))})
+    return items
+
+
+@router.post("/publication/runs", status_code=202)
+def start_publication_run(reviewer: str = Depends(require_identity_reviewer), db: Session = Depends(get_db)):
+    if not settings.overture_auto_publish:
+        raise HTTPException(409, "Overture automatic publication is disabled.")
+    db.execute(text("SELECT pg_advisory_xact_lock(196512032)"))
+    active = db.query(OvertureImportRun).filter(OvertureImportRun.status.in_(["queued", "processing"])).order_by(OvertureImportRun.id.desc()).all()
+    for run in active:
+        if ((run.outcomes or {}).get("_meta") or {}).get("run_type") == "publication":
+            return {"run_id": run.id, "status": run.status, "candidates_queued": run.records_received}
+    candidates = db.query(OvertureCandidate).filter(
+        OvertureCandidate.outcome.in_(["enrichment_approved", "exception_review"]),
+        OvertureCandidate.status == OvertureCandidate.outcome).order_by(OvertureCandidate.id).all()
+    ids = [c.id for c in candidates if c.outcome == "enrichment_approved" or
+           set(filter(None, str((c.assessment or {}).get("reasons") or "").split(";"))) == {"overture_first_party_website_unavailable"}]
+    if not ids:
+        return {"run_id": None, "status": "empty", "candidates_queued": 0}
+    run = OvertureImportRun(status="queued", records_received=len(ids), records_processed=0,
+        outcomes={"_meta": {"run_type": "publication", "ingestion_method": "automatic_publication",
+                  "candidate_ids": ids, "target_count": len(ids), "requested_by": reviewer}})
+    db.add(run)
+    db.commit()
+    try:
+        task = publish_overture_drafts.delay(run.id)
+        run.celery_task_id = task.id
+        db.commit()
+    except Exception:
+        run.status = "failed"
+        run.error_message = "Publication task could not be dispatched"
+        run.completed_at = datetime.now(timezone.utc)
+        db.commit()
+        raise
+    return {"run_id": run.id, "status": run.status, "candidates_queued": len(ids)}
 
 
 def _run_dict(run, db=None):
@@ -124,7 +228,7 @@ def overture_status(db: Session = Depends(get_db)):
         "feed_schedule_enabled": settings.overture_feed_enabled and settings.overture_scheduled_tasks_enabled,
         "feed_schedule": f"Daily at {settings.overture_feed_daily_hour:02d}:{settings.overture_feed_daily_minute:02d} Europe/London",
         "last_feed_check": {"action": last_check.action, "detail": last_check.detail, "created_at": last_check.created_at} if last_check else None,
-        "automatic_publication_enabled": settings.auto_approve_providers,
+        "automatic_publication_enabled": settings.overture_auto_publish,
         "minimum_first_party_confidence": settings.auto_approval_min_confidence,
         "overture_confidence_used_as_approval_proof": False,
         "candidate_count": db.query(OvertureCandidate).count(), "outcomes": counts,
