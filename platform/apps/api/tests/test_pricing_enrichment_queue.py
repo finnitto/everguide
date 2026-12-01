@@ -69,6 +69,31 @@ def test_queue_marker_is_idempotent_and_preserves_existing_evidence():
     engine.dispose()
 
 
+@pytest.mark.parametrize("terminal_status", ["completed", "no_prices_found", "blocked", "failed"])
+def test_force_retry_requeues_terminal_price_enrichment_for_parser_refresh(terminal_status):
+    engine, factory = _factory()
+    db = factory()
+    candidate = _candidate("gers-parser-refresh", provider_id=10)
+    candidate.first_party_evidence["pricing_enrichment"] = {"status": terminal_status, "attempt_count": 2}
+    db.add(candidate)
+    db.flush()
+
+    queued = queue_overture_candidate_for_pricing(
+        db, candidate, trigger="manual_parser_reprocess", requested_by="reviewer-dev",
+        run_id=73, force_retry=True,
+    )
+    db.commit()
+
+    assert queued is True
+    marker = candidate.first_party_evidence["pricing_enrichment"]
+    assert marker["status"] == "queued"
+    assert marker["overture_run_id"] == 73
+    assert marker["attempt_count"] == 2
+    assert marker["trigger"] == "manual_parser_reprocess"
+    db.close()
+    engine.dispose()
+
+
 def test_manual_provider_approval_queues_every_linked_overture_candidate():
     engine, factory = _factory()
     db = factory()
@@ -165,4 +190,40 @@ def test_price_terminal_status_updates_full_overture_run_progress():
     assert run.outcomes["_meta"]["pricing_enrichment_terminal"] == 1
     assert run.outcomes["_meta"]["pricing_enrichment_outcomes"] == {"completed": 1}
     assert candidate.first_party_evidence["pricing_enrichment"]["run_terminal_status"] == "completed"
+    db.close(); engine.dispose()
+
+
+def test_price_check_queue_can_show_recent_fetch_diagnostics():
+    from app.routers.overture import list_pricing_enrichment_queue
+
+    engine, factory = _factory()
+    db = factory()
+    provider = Provider(trading_name="Diagnostic FD", provider_type="funeral_director", status="draft")
+    db.add(provider); db.flush()
+    candidate = _candidate("gers-diagnostics", provider.id)
+    candidate.first_party_evidence["pricing_enrichment"] = {
+        "status": "no_prices_found",
+        "pages_checked": 1,
+        "prices_extracted": 0,
+        "parser_version": "deterministic-price-parser-v2",
+        "completed_at": "2026-11-30T12:00:00+00:00",
+        "fetch_diagnostics": {
+            "pages_attempted": 2,
+            "pages_fetched": 1,
+            "pages_skipped": {"robots_disallowed": 1},
+            "redirects_followed": 1,
+            "linked_external_pdfs": 1,
+        },
+    }
+    db.add(candidate); db.commit()
+
+    all_checks = list_pricing_enrichment_queue(status="all", limit=10, offset=0, db=db)
+    filtered = list_pricing_enrichment_queue(status="completed", limit=10, offset=0, db=db)
+
+    assert all_checks["count"] == 1
+    assert all_checks["items"][0]["status"] == "no_prices_found"
+    assert all_checks["items"][0]["pages_attempted"] == 2
+    assert all_checks["items"][0]["pages_skipped"] == {"robots_disallowed": 1}
+    assert all_checks["items"][0]["linked_external_pdfs"] == 1
+    assert filtered["count"] == 0
     db.close(); engine.dispose()

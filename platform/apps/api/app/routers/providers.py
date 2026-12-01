@@ -274,6 +274,9 @@ def _public_price_rows(db: Session, provider: Provider, branch: Branch) -> list[
             "verification_status": verification_status,
             "verification_label": verification_label,
             "extraction_method": extraction_method,
+            "parser_version": provenance.get("parser_version"),
+            "source_format": provenance.get("source_format", "html"),
+            "source_page_number": provenance.get("source_page_number"),
         })
     return result
 

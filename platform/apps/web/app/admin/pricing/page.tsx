@@ -21,10 +21,20 @@ type WaitingCandidate = {
   candidate_id: number;
   gers_id: string;
   candidate_name: string;
+  postcode?: string | null;
   provider_id: number;
   website_url?: string | null;
   last_error?: string | null;
   status: string;
+  pages_attempted?: number;
+  pages_fetched?: number;
+  pages_skipped?: Record<string, number>;
+  robots_check_error?: string | null;
+  redirects_followed?: number;
+  linked_external_pdfs?: number;
+  prices_extracted?: number;
+  parser_version?: string | null;
+  completed_at?: string | null;
 };
 
 type PriceEvidence = {
@@ -52,6 +62,9 @@ type PriceEvidence = {
       verification_status?: string;
       model?: string;
       extraction_confidence?: number;
+      parser_version?: string;
+      source_format?: string;
+      source_page_number?: number | null;
       overture_candidate_id?: number;
       gers_id?: string;
       source_permission_id?: number;
@@ -74,11 +87,13 @@ export default function PricingReviewPage() {
   const [items, setItems] = useState<PriceEvidence[]>([]);
   const [sources, setSources] = useState<SourcePermission[]>([]);
   const [waitingCandidates, setWaitingCandidates] = useState<WaitingCandidate[]>([]);
+  const [recentChecks, setRecentChecks] = useState<WaitingCandidate[]>([]);
   const [sourceProviderId, setSourceProviderId] = useState("");
   const [sourceUrl, setSourceUrl] = useState("");
   const [sourceBasis, setSourceBasis] = useState("Provider-owned public website; factual price information only. Review applicable source terms, access restrictions, copyright and database rights before approving extraction and reuse.");
   const [sourceBusy, setSourceBusy] = useState(false);
   const [runningBatch, setRunningBatch] = useState(false);
+  const [reprocessingAll, setReprocessingAll] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -101,15 +116,18 @@ export default function PricingReviewPage() {
         apiFetch(`${API}/api/v1/enrichment/sources`),
         apiFetch(`${API}/api/v1/overture/pricing-enrichment/queue?status=awaiting_permission&limit=500`),
       ]);
-      const [priceData, sourceData, queueData] = await Promise.all([
-        priceResponse.json(), sourceResponse.json(), queueResponse.json(),
+      const checkResponse = await apiFetch(`${API}/api/v1/overture/pricing-enrichment/queue?status=all&limit=100`);
+      const [priceData, sourceData, queueData, checkData] = await Promise.all([
+        priceResponse.json(), sourceResponse.json(), queueResponse.json(), checkResponse.json(),
       ]);
       if (!priceResponse.ok) throw new Error(priceData.detail || "Could not load pending price evidence.");
       if (!sourceResponse.ok) throw new Error(sourceData.detail || "Could not load website source permissions.");
       if (!queueResponse.ok) throw new Error(queueData.detail || "Could not load candidates waiting for source approval.");
+      if (!checkResponse.ok) throw new Error(checkData.detail || "Could not load recent price checks.");
       setItems(priceData.items || []);
       setSources(sourceData.items || []);
       setWaitingCandidates(queueData.items || []);
+      setRecentChecks(checkData.items || []);
       setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load pending price evidence.");
@@ -164,6 +182,25 @@ export default function PricingReviewPage() {
       setError(err instanceof Error ? err.message : "Could not dispatch the next price-enrichment batch.");
     } finally {
       setRunningBatch(false);
+    }
+  }
+
+  async function reprocessAllEligible() {
+    setReprocessingAll(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await apiFetch(`${API}/api/v1/overture/pricing-enrichment/reprocess`, { method: "POST" });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Could not queue eligible candidates for reprocessing.");
+      setNotice(data.message || (data.status === "empty"
+        ? "No eligible linked Overture candidates need reprocessing."
+        : `Tracked reprocessing run #${data.run_id} queued for ${data.candidates_queued} candidates.`));
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not queue eligible candidates for reprocessing.");
+    } finally {
+      setReprocessingAll(false);
     }
   }
 
@@ -249,6 +286,9 @@ export default function PricingReviewPage() {
           <p>Rule extraction is a research aid, not verification. Open the provider source and confirm the service, amount, price basis and any stated inclusions or exclusions before approving.</p>
         </div>
         <div className="provider-actions">
+          <button className="primary-button" onClick={() => void reprocessAllEligible()} disabled={reprocessingAll || runningBatch}>
+            {reprocessingAll ? "Queueing all eligible candidates…" : "Reprocess all eligible candidates"}
+          </button>
           <button className="primary-button" onClick={() => void runNextBatch()} disabled={runningBatch}>
             {runningBatch ? "Queueing batch…" : "Run next price batch (20)"}
           </button>
@@ -340,13 +380,14 @@ export default function PricingReviewPage() {
                     {row.option_group_name && <span>Option: {row.option_group_name}</span>}
                     <span>{formatAmount(row)} · {row.service_category.replace(/_/g, " ")} · {row.fee_type.replace(/_/g, " ")}</span>
                     <small>Provider #{row.provider_id} · Branch {row.branch_id ?? "provider-wide"} · Overture candidate #{provenance.overture_candidate_id ?? "not linked"} · GERS {provenance.gers_id ?? "not recorded"}</small>
-                    <small>AI model {provenance.model || "not recorded"} · Confidence {typeof provenance.extraction_confidence === "number" ? `${Math.round(provenance.extraction_confidence * 100)}%` : "not supplied"} · Retrieved {new Date(row.source_retrieved_at).toLocaleString("en-GB")}</small>
+                    <small>{provenance.extraction_method || "manual capture"} · Parser {provenance.parser_version || "not recorded"} · Confidence {typeof provenance.extraction_confidence === "number" ? `${Math.round(provenance.extraction_confidence * 100)}%` : "not supplied"} · Retrieved {new Date(row.source_retrieved_at).toLocaleString("en-GB")}</small>
+                    {provenance.source_format && <small>Source format: {provenance.source_format}{provenance.source_page_number ? ` · PDF page ${provenance.source_page_number}` : ""}</small>}
                     <div className="review-note">
                       <strong>Source quotation</strong>
                       <p>“{row.evidence_excerpt || "No quotation supplied"}”</p>
                       <p><strong>Source:</strong> {row.source_name} · permission record #{row.source_permission_id ?? provenance.source_permission_id ?? "not recorded"}</p>
                       <p><strong>Source hash:</strong> {row.evidence_sha256}</p>
-                      <a href={row.source_url} target="_blank" rel="noreferrer">Open cited provider price page ↗</a>
+                      <a href={row.source_url} target="_blank" rel="noreferrer">Open cited price source ↗</a>
                     </div>
                   </div>
                   <div className="provider-actions price-review-actions">
@@ -359,6 +400,38 @@ export default function PricingReviewPage() {
                 </article>
               );
             })}
+          </div>
+        )}
+      </section>
+      <section className="admin-card">
+        <div className="card-heading">
+          <div>
+            <h2>Recent price checks</h2>
+            <p>Fetch results explain whether price pages or PDFs were found, blocked, redirected or parsed. A completed check does not mean its prices are verified.</p>
+          </div>
+          <span className="count-chip">{recentChecks.length} latest checks</span>
+        </div>
+        {recentChecks.length === 0 ? (
+          <p className="empty-state">No price checks have been recorded yet.</p>
+        ) : (
+          <div className="provider-list">
+            {recentChecks.map((check) => (
+              <article className="provider-row" key={check.candidate_id}>
+                <div className="provider-info">
+                  <strong>{check.candidate_name}</strong>
+                  <span>{check.postcode || "Postcode unavailable"} · Candidate #{check.candidate_id}</span>
+                  <span>{check.status.replace(/_/g, " ")} · {check.pages_fetched ?? 0} pages fetched of {check.pages_attempted ?? 0} attempted · {check.prices_extracted ?? 0} prices extracted</span>
+                  <small>Parser {check.parser_version || "not recorded"} · {check.redirects_followed ?? 0} redirects followed · {check.linked_external_pdfs ?? 0} linked external PDFs checked</small>
+                  {Object.keys(check.pages_skipped || {}).length > 0 && (
+                    <small>Skipped: {Object.entries(check.pages_skipped || {}).map(([reason, count]) => `${reason.replace(/_/g, " ")} (${count})`).join(" · ")}</small>
+                  )}
+                  {check.robots_check_error && <small>Robots check: {check.robots_check_error}</small>}
+                  {check.last_error && <small>{check.last_error}</small>}
+                  {check.completed_at && <small>Checked {new Date(check.completed_at).toLocaleString("en-GB")}</small>}
+                </div>
+                {check.website_url && <a href={check.website_url} target="_blank" rel="noreferrer">Open source ↗</a>}
+              </article>
+            ))}
           </div>
         )}
       </section>

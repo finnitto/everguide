@@ -1,0 +1,18 @@
+# Optional build-only trust bundle for networks that inspect TLS traffic.
+# Set LOCAL_PIP_CA_BUNDLE to a PEM bundle path before using this override.
+services:
+  api:
+    build:
+      secrets:
+        - pip_ca
+  worker:
+    build:
+      secrets:
+        - pip_ca
+  beat:
+    build:
+      secrets:
+        - pip_ca
+secrets:
+  pip_ca:
+    file: ${LOCAL_PIP_CA_BUNDLE:?Set LOCAL_PIP_CA_BUNDLE to a PEM CA bundle path}

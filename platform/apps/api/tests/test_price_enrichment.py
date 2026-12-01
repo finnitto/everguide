@@ -1,6 +1,8 @@
 ﻿import json
 
 from decimal import Decimal
+from email.message import Message
+from io import BytesIO
 
 import pytest
 from sqlalchemy import create_engine
@@ -19,6 +21,8 @@ from app.pricing_enrichment import (
     _VisiblePageParser,
     _extract_rule_based_prices,
     _fetch_price_pages,
+    _extract_positioned_pdf_prices,
+    _reconcile_legacy_price_artifacts,
     _validate_extracted_prices,
     enrich_overture_candidate_prices,
 )
@@ -233,6 +237,345 @@ def test_deterministic_parser_keeps_option_group_tied_to_price_quote():
     prices = _validate_extracted_prices(_extract_rule_based_prices([page]), [page])
     assert len(prices) == 1
     assert prices[0]["option_group_name"] == "Simple Funeral"
+
+
+def test_pdf_misread_price_column_recovers_items_only_when_columns_align():
+    lines = [
+        "Coffins & Caskets", "Traditional", "Poplar Foil", "Bow or Sapele Bow",
+        "Upton", "Bromley", "Limehouse", "Chelsea", "Camden", "Mayfair (Solid Oak)",
+        "ouf", "£ 525.00", "675.00", "845.00", "750.00", "835.00", "845.00",
+        "990.00", "1435.00",
+    ]
+    page = {
+        "url": "https://example-funerals.co.uk/coffin-prices.pdf",
+        "title": "Coffins and caskets", "text": " ".join(lines), "lines": lines,
+        "sha256": "d" * 64, "source_format": "pdf", "source_page_number": 1,
+    }
+    prices = _validate_extracted_prices(_extract_rule_based_prices([page]), [page])
+    by_name = {price["service_name"]: price for price in prices}
+    assert len(prices) == 8
+    assert by_name["Poplar Foil"]["amount"] == Decimal("525.00")
+    assert by_name["Bow or Sapele Bow"]["amount"] == Decimal("675.00")
+    assert by_name["Mayfair (Solid Oak)"]["amount"] == Decimal("1435.00")
+    assert all(price["option_group_name"] == "Traditional" for price in prices)
+
+
+def test_pdf_misread_price_column_preserves_from_price_basis():
+    lines = ["Personalised", "Named Bow from", "ouf", "£ 845.00"]
+    page = {
+        "url": "https://example-funerals.co.uk/coffin-prices.pdf",
+        "text": " ".join(lines), "lines": lines, "sha256": "f" * 64,
+        "source_format": "pdf", "source_page_number": 1,
+    }
+    prices = _validate_extracted_prices(_extract_rule_based_prices([page]), [page])
+    assert len(prices) == 1
+    assert prices[0]["service_name"] == "Named Bow"
+    assert prices[0]["price_basis"] == "from"
+
+
+def test_pdf_misread_price_column_does_not_guess_when_column_counts_differ():
+    lines = ["Traditional", "Poplar Foil", "Bow", "ouf", "£525.00"]
+    page = {
+        "url": "https://example-funerals.co.uk/coffin-prices.pdf",
+        "text": " ".join(lines), "lines": lines, "sha256": "e" * 64,
+        "source_format": "pdf", "source_page_number": 1,
+    }
+    assert _validate_extracted_prices(_extract_rule_based_prices([page]), [page]) == []
+
+
+def test_package_heading_does_not_claim_nearby_generic_promotional_price():
+    page = {
+        "url": "https://example-funerals.co.uk/packages",
+        "text": "Bespoke Funeral Package Trusted and affordable from £1,095",
+        "lines": ["Bespoke Funeral Package", "Trusted and affordable from £1,095"],
+        "sha256": "b" * 64,
+    }
+    assert _validate_extracted_prices(_extract_rule_based_prices([page]), [page]) == []
+
+
+def test_package_heading_can_supply_label_for_adjacent_explicit_from_price():
+    page = {
+        "url": "https://example-funerals.co.uk/packages",
+        "text": "Bespoke Funeral Package From £1,095",
+        "lines": ["Bespoke Funeral Package", "From £1,095"],
+        "sha256": "b" * 64,
+    }
+    prices = _validate_extracted_prices(_extract_rule_based_prices([page]), [page])
+    assert len(prices) == 1
+    assert prices[0]["service_name"] == "Bespoke Funeral Package"
+    assert prices[0]["fee_type"] == "package"
+    assert prices[0]["price_basis"] == "from"
+
+
+def test_poa_disclosure_keeps_explicit_starting_price_tied_to_named_item():
+    line = (
+        "Flowers – POA *Please note flowers are supplied by 3rd party companies and prices vary by area. "
+        "We obtain quotes upon your request. Prices starting from £30"
+    )
+    page = {
+        "url": "https://example-funerals.co.uk/standardised-price-list/",
+        "text": line, "lines": [line], "sha256": "d" * 64,
+    }
+    prices = _validate_extracted_prices(_extract_rule_based_prices([page]), [page])
+    assert len(prices) == 1
+    assert (prices[0]["service_name"], prices[0]["amount"], prices[0]["price_basis"]) == (
+        "Flowers", Decimal("30.00"), "from"
+    )
+
+
+def test_generic_pdf_text_never_turns_prices_on_request_into_a_numeric_price():
+    line = "Prices on request £1,645"
+    page = {
+        "url": "https://example-funerals.co.uk/standardised-price-list.pdf",
+        "text": line, "lines": [line], "sha256": "e" * 64, "source_format": "pdf",
+    }
+    assert _validate_extracted_prices(_extract_rule_based_prices([page]), [page]) == []
+
+
+def test_positioned_pdf_rows_pair_price_to_same_row_description():
+    page = {
+        "url": "https://example-funerals.co.uk/standardised-price-list.pdf",
+        "text": "ATTENDED FUNERAL Taking care of all necessary legal arrangements £870",
+        "lines": [], "sha256": "a" * 64, "source_format": "pdf", "source_page_number": 1,
+        "positioned_fragments": [
+            {"x": 34.0, "y": 200.0, "text": "ATTENDED FUNERAL (funeral director’s charges only)"},
+            {"x": 532.0, "y": 200.0, "text": "£3,195"},
+            {"x": 39.7, "y": 180.0, "text": "Taking care of all necessary legal and administrative arrangements"},
+            {"x": 538.0, "y": 180.0, "text": "£870"},
+        ],
+    }
+    prices = _validate_extracted_prices(_extract_rule_based_prices([page]), [page])
+    assert [(p["service_name"], p["service_category"], p["fee_type"], p["amount"]) for p in prices] == [
+        ("Attended funeral", "attended_funeral", "package", Decimal("3195.00")),
+        ("Taking care of all necessary legal and administrative arrangements",
+         "attended_funeral_component", "included_component", Decimal("870.00")),
+    ]
+
+
+def test_positioned_crematorium_pdf_maps_values_to_fee_columns_and_range():
+    page = {
+        "url": "https://example-funerals.co.uk/crematoria-price-list.pdf",
+        "text": "CREMATORIUM NAME STANDARD FEE UNATTENDED FEE REDUCED FEE",
+        "lines": [], "sha256": "b" * 64, "source_format": "pdf", "source_page_number": 1,
+        "positioned_fragments": [
+            {"x": 34.0, "y": 200.0, "text": "CREMATORIUM NAME"},
+            {"x": 112.0, "y": 200.0, "text": "STANDARD FEE"},
+            {"x": 283.5, "y": 200.0, "text": "UNATTENDED FEE"},
+            {"x": 394.0, "y": 200.0, "text": "REDUCED FEE"},
+            {"x": 34.0, "y": 150.0, "text": "Southend-on-Sea"},
+            {"x": 34.0, "y": 142.0, "text": "Crematorium"},
+            {"x": 112.0, "y": 150.0, "text": "£1100 -"},
+            {"x": 112.0, "y": 142.0, "text": "£1200"},
+            {"x": 283.5, "y": 150.0, "text": "£545"},
+            {"x": 394.0, "y": 150.0, "text": "£880"},
+        ],
+    }
+    rows = _extract_positioned_pdf_prices(page)
+    assert [(p["service_name"], p["amount"], p["amount_upper"]) for p in rows] == [
+        ("Southend-on-Sea Crematorium — Standard Fee", Decimal("1100.00"), Decimal("1200.00")),
+        ("Southend-on-Sea Crematorium — Unattended Fee", Decimal("545.00"), None),
+        ("Southend-on-Sea Crematorium — Reduced Fee", Decimal("880.00"), None),
+    ]
+    assert len(_validate_extracted_prices({"prices": rows}, [page])) == 3
+
+
+def test_positioned_pdf_does_not_assign_single_tier_price_to_three_tier_heading():
+    page = {
+        "url": "https://example-funerals.co.uk/additional-options.pdf",
+        "text": "Silver Funeral Gold Funeral Platinum Funeral FROM £1,745",
+        "lines": [], "sha256": "c" * 64, "source_format": "pdf", "source_page_number": 1,
+        "positioned_fragments": [
+            {"x": 34.0, "y": 150.0, "text": "Silver Funeral Gold Funeral Platinum Funeral"},
+            {"x": 101.0, "y": 150.0, "text": "FROM £1,745"},
+        ],
+    }
+    assert _extract_positioned_pdf_prices(page) == []
+
+
+def test_reconcile_legacy_artifacts_is_candidate_scoped_and_preserves_reviewed_rows():
+    engine, factory = _factory()
+    db = factory()
+    provider = Provider(trading_name="Legacy Parser Funeral", provider_type="funeral_director", status="draft")
+    db.add(provider)
+    db.flush()
+    candidate = OvertureCandidate(
+        gers_id="gers-legacy-parser-001", candidate_name="Legacy Parser Funeral",
+        postcode="RM1 1AA", provider_id=provider.id,
+    )
+    db.add(candidate)
+    db.flush()
+
+    def evidence(name, row_candidate_id, review_status="pending", version="deterministic-price-parser-v2"):
+        return PricingEvidence(
+            provider_id=provider.id, branch_id=None, service_category="other", service_name=name,
+            fee_type="other", amount=Decimal("1095.00"), currency="GBP", price_basis="from",
+            source_name="Legacy Parser Funeral", source_url="https://legacy.example/prices",
+            source_rights_basis="First-party source", evidence_sha256="a" * 64,
+            evidence_excerpt="Trusted and affordable from £1,095",
+            evidence_payload={"provenance": {"overture_candidate_id": row_candidate_id,
+                                                "parser_version": version}},
+            review_status=review_status,
+        )
+
+    old_headline = evidence("Trusted affordable", candidate.id)
+    other_candidate = evidence("Prices on request", candidate.id + 1)
+    reviewed = evidence("Prices on request", candidate.id, review_status="approved")
+    db.add_all([old_headline, other_candidate, reviewed])
+    db.commit()
+
+    counts = _reconcile_legacy_price_artifacts(db, candidate, provider)
+    db.commit()
+    assert counts == {"rejected": 0, "requires_update": 1}
+    assert old_headline.review_status == "requires_update"
+    assert other_candidate.review_status == "pending"
+    assert reviewed.review_status == "approved"
+    db.close()
+    engine.dispose()
+
+
+def test_standardised_price_list_rows_map_to_standard_services_and_components():
+    lines = [
+        "ATTENDED FUNERAL (funeral director’s charges only)",
+        "£2,450",
+        "Taking care of all necessary legal and administrative arrangements £300",
+        "Collecting and transporting the deceased person into the funeral director’s care £225",
+        "UNATTENDED FUNERAL",
+        "Burial (funeral director charges only) £1,495",
+        "Cremation (funeral director charges plus cremation fee) £1,495",
+        "FEES YOU MUST PAY",
+        "For an Attended or Unattended burial funeral, the burial fee is £678 - £1,239",
+        "For an Attended cremation funeral, the cremation fee is £1,034 - £1,149",
+        "ADDITIONAL FUNERAL DIRECTOR PRODUCTS AND SERVICES",
+        "Embalming £195",
+    ]
+    page = {
+        "url": "https://example-funerals.co.uk/standardised-price-list.pdf",
+        "title": "Standardised Price List",
+        "text": " ".join(lines),
+        "lines": lines,
+        "sha256": "c" * 64,
+        "source_format": "pdf",
+        "source_page_number": 1,
+    }
+
+    prices = _validate_extracted_prices(_extract_rule_based_prices([page]), [page])
+    by_name = {price["service_name"]: price for price in prices}
+
+    assert by_name["Attended funeral"]["service_category"] == "attended_funeral"
+    assert by_name["Attended funeral"]["fee_type"] == "package"
+    assert by_name["Taking care of all necessary legal and administrative arrangements"]["service_category"] == "attended_funeral_component"
+    assert by_name["Taking care of all necessary legal and administrative arrangements"]["option_group_name"] == "Attended funeral"
+    assert by_name["Unattended burial"]["service_category"] == "unattended_burial"
+    assert by_name["Unattended cremation"]["service_category"] == "unattended_cremation"
+    assert by_name["For an Attended or Unattended burial funeral, the burial fee is"]["service_category"] == "burial_fee"
+    assert by_name["For an Attended cremation funeral, the cremation fee is"]["service_category"] == "cremation_fee"
+    assert by_name["Embalming"]["service_category"] == "additional_product_service"
+    assert all(price["option_group_name"] for price in prices)
+
+
+def _build_text_pdf(lines):
+    """Build a tiny real, text-searchable PDF without a fixture-generation dependency."""
+    commands = [b"BT /F1 9 Tf 36 760 Td"]
+    for line in lines:
+        literal = line.encode("cp1252").replace(b"\\", b"\\\\").replace(b"(", b"\\(").replace(b")", b"\\)")
+        commands.append(b"(" + literal + b") Tj 0 -14 Td")
+    commands.append(b"ET")
+    stream = b"\n".join(commands)
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        b"<< /Length " + str(len(stream)).encode("ascii") + b" >>\nstream\n" + stream + b"\nendstream",
+    ]
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for index, obj in enumerate(objects, start=1):
+        offsets.append(len(pdf))
+        pdf.extend(f"{index} 0 obj\n".encode("ascii"))
+        pdf.extend(obj)
+        pdf.extend(b"\nendobj\n")
+    xref_offset = len(pdf)
+    pdf.extend(f"xref\n0 {len(offsets)}\n".encode("ascii"))
+    pdf.extend(b"0000000000 65535 f \n")
+    for offset in offsets[1:]:
+        pdf.extend(f"{offset:010d} 00000 n \n".encode("ascii"))
+    pdf.extend(f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n".encode("ascii"))
+    return bytes(pdf)
+
+
+def test_real_text_pdf_with_standardised_price_list_layout_is_fetched_and_mapped(monkeypatch):
+    from urllib.parse import urlsplit
+    from app import pricing_enrichment
+
+    class _Robots:
+        def can_fetch(self, agent, url):
+            return True
+
+    pdf_body = _build_text_pdf([
+        "ATTENDED FUNERAL (funeral director’s charges only)",
+        "£2,450",
+        "Taking care of all necessary legal and administrative arrangements £300",
+        "UNATTENDED FUNERAL",
+        "Burial (funeral director charges only) £1,495",
+        "Cremation (funeral director charges plus cremation fee) £1,495",
+        "FEES YOU MUST PAY",
+        "For an Attended or Unattended burial funeral, the burial fee is £678 - £1,239",
+    ])
+
+    def fake_get(url, limit):
+        headers = Message()
+        if url == "https://example-funerals.co.uk/":
+            headers["Content-Type"] = "text/html; charset=utf-8"
+            return 200, headers, b'<a href="https://docs.example-cdn.co.uk/prices/list?id=42">Standardised Price List PDF</a>', None
+        assert url == "https://docs.example-cdn.co.uk/prices/list?id=42"
+        headers["Content-Type"] = "application/pdf"
+        return 200, headers, pdf_body, None
+
+    monkeypatch.setattr(pricing_enrichment, "_validate_public_https",
+                        lambda url: (urlsplit(url), urlsplit(url).hostname))
+    monkeypatch.setattr(pricing_enrichment, "_read_robots", lambda origin: _Robots())
+    monkeypatch.setattr(pricing_enrichment, "_get", fake_get)
+
+    pages = _fetch_price_pages("https://example-funerals.co.uk/")
+    prices = _validate_extracted_prices(_extract_rule_based_prices(pages), pages)
+
+    assert pages[0]["source_format"] == "pdf"
+    assert pages[0]["source_page_number"] == 1
+    assert {price["service_category"] for price in prices} >= {
+        "attended_funeral", "attended_funeral_component", "unattended_burial",
+        "unattended_cremation", "burial_fee",
+    }
+
+
+def test_fetcher_follows_bounded_same_provider_redirects_and_records_them(monkeypatch):
+    from urllib.parse import urlsplit
+    from app import pricing_enrichment
+
+    class _Robots:
+        def can_fetch(self, agent, url):
+            return True
+
+    def fake_get(url, limit):
+        headers = Message()
+        if url == "https://example-funerals.co.uk/":
+            return 302, headers, b"", "/home"
+        if url == "https://example-funerals.co.uk/home":
+            headers["Content-Type"] = "text/html; charset=utf-8"
+            return 200, headers, b"<p>Contact our funeral directors</p>", None
+        raise AssertionError(f"Unexpected URL {url}")
+
+    monkeypatch.setattr(pricing_enrichment, "_validate_public_https",
+                        lambda url: (urlsplit(url), urlsplit(url).hostname))
+    monkeypatch.setattr(pricing_enrichment, "_read_robots", lambda origin: _Robots())
+    monkeypatch.setattr(pricing_enrichment, "_get", fake_get)
+
+    diagnostics = {}
+    pages = _fetch_price_pages("https://example-funerals.co.uk/", diagnostics=diagnostics)
+
+    assert pages == []
+    assert diagnostics["redirects_followed"] == 1
+    assert diagnostics["pages_fetched"] == 1
 
 
 def test_pdf_price_source_requires_matching_page_and_exact_quote():

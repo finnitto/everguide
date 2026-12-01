@@ -24,6 +24,9 @@ type Price = {
   verification_status: "verified" | "unverified";
   verification_label: string;
   extraction_method: string;
+  parser_version?: string | null;
+  source_format?: string;
+  source_page_number?: number | null;
 };
 
 type Result = {
@@ -172,7 +175,8 @@ export default function SearchPage() {
                       {price.verification_label}
                     </span>
                     <p className="price-source">
-                      Source: <a href={price.source_url} target="_blank" rel="noreferrer">{price.source_name} website ↗</a>
+                      Source: <a href={price.source_url} target="_blank" rel="noreferrer">{price.source_name} {price.source_format === "pdf" ? "price list PDF ↗" : "website ↗"}</a>
+                      {price.source_format === "pdf" && price.source_page_number ? ` · page ${price.source_page_number}` : ""}
                       {" · "}retrieved {new Date(price.source_retrieved_at).toLocaleDateString("en-GB")}
                     </p>
                     {price.includes.length > 0 && <p className="price-detail">Includes: {price.includes.join(", ")}</p>}
