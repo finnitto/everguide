@@ -8,6 +8,7 @@ from app.database import get_db
 from app.config import settings
 from app.models import OvertureCandidate, OvertureImportRun, Provider, AuditEvent
 from app.pricing_enrichment import (
+    PRICE_PARSER_VERSION,
     queue_approved_overture_candidates_for_pricing,
     queue_overture_candidate_for_pricing,
     dispatch_queued_price_enrichment,
@@ -367,6 +368,90 @@ def retry_failed_price_enrichment(
             "message": f"Queued {dispatched} price tasks in tracked retry run #{retry_run.id}."}
 
 
+@router.post("/pricing-enrichment/reprocess", status_code=202)
+def reprocess_eligible_price_enrichment(
+    reviewer: str = Depends(require_identity_reviewer),
+    db: Session = Depends(get_db),
+):
+    """Run the current deterministic parser again for every eligible linked candidate."""
+    if not settings.price_enrichment_enabled:
+        raise HTTPException(409, "Price enrichment is disabled.")
+    active_runs = db.query(OvertureImportRun).filter(
+        OvertureImportRun.status.in_(["queued", "running", "processing", "price_enrichment"]),
+    ).order_by(OvertureImportRun.id.desc()).limit(50).all()
+    if any(((row.outcomes or {}).get("_meta") or {}).get("run_type") in {"enrichment_retry", "price_retry"}
+           for row in active_runs):
+        raise HTTPException(409, "A tracked Overture enrichment or price retry run is already active.")
+
+    candidates = (
+        db.query(OvertureCandidate)
+        .join(Provider, Provider.id == OvertureCandidate.provider_id)
+        .filter(Provider.provider_type.in_(set(OVERTURE_IMPORT_SERVICE_TYPES.values())))
+        .order_by(OvertureCandidate.id.asc())
+        .all()
+    )
+    eligible = []
+    for candidate in candidates:
+        evidence = dict(candidate.first_party_evidence or {})
+        marker = dict(evidence.get("pricing_enrichment") or {})
+        if (evidence.get("website_url")
+                and evidence.get("verification_status") == "reachable"
+                and evidence.get("robots_allowed") is True
+                and marker.get("status") not in {"queued", "in_progress"}):
+            eligible.append(candidate)
+    if not eligible:
+        return {"status": "empty", "run_id": None, "candidates_queued": 0,
+                "tasks_dispatched": 0, "message": "No linked Overture candidates currently have a verified, robots-permitted website."}
+
+    run = OvertureImportRun(
+        status="price_enrichment", records_received=len(eligible), records_processed=0,
+        started_at=datetime.now(timezone.utc),
+        outcomes={"_meta": {
+            "ingestion_method": "manual_price_retry", "run_type": "price_retry",
+            "candidate_ids": [candidate.id for candidate in eligible],
+            "target_count": len(eligible), "requested_by": reviewer,
+            "pricing_enrichment_queued": len(eligible), "pricing_enrichment_terminal": 0,
+            "pricing_enrichment_outcomes": {}, "reprocess_all_eligible": True,
+        }},
+    )
+    db.add(run)
+    db.flush()
+    queued_ids = []
+    for candidate in eligible:
+        if queue_overture_candidate_for_pricing(
+            db, candidate, trigger="manual_parser_reprocess", requested_by=reviewer,
+            run_id=run.id, force_retry=True,
+        ):
+            queued_ids.append(candidate.id)
+    if not queued_ids:
+        db.rollback()
+        return {"status": "empty", "run_id": None, "candidates_queued": 0,
+                "tasks_dispatched": 0, "message": "All eligible candidates became active before they could be queued."}
+    metadata = dict((run.outcomes or {}).get("_meta") or {})
+    metadata.update({"candidate_ids": queued_ids, "target_count": len(queued_ids),
+                     "pricing_enrichment_queued": len(queued_ids)})
+    run.records_received = len(queued_ids)
+    run.outcomes = {"_meta": metadata}
+    db.add(AuditEvent(
+        entity_type="overture_import_run", entity_id=run.id,
+        action="eligible_price_enrichment_reprocess_queued", actor=reviewer,
+        detail={"candidate_count": len(queued_ids), "parser_version": PRICE_PARSER_VERSION},
+    ))
+    db.commit()
+    dispatched = 0
+    for offset in range(0, len(queued_ids), 100):
+        dispatched += dispatch_queued_price_enrichment(queued_ids[offset:offset + 100], max_tasks=100)
+    if not dispatched:
+        run.status = "failed"
+        run.error_message = "No reprocess price tasks could be dispatched."
+        run.completed_at = datetime.now(timezone.utc)
+        db.commit()
+        raise HTTPException(503, "Price reprocess run was created but tasks could not be dispatched.")
+    return {"status": run.status, "run_id": run.id, "candidates_queued": len(queued_ids),
+            "tasks_dispatched": dispatched,
+            "message": f"Queued {dispatched} eligible candidates for tracked reprocessing with parser {PRICE_PARSER_VERSION}."}
+
+
 @router.post("/pricing-enrichment/run-queued", status_code=202)
 def run_queued_price_enrichment(
     limit: int = 50,
@@ -410,13 +495,16 @@ def list_pricing_enrichment_queue(
         .filter(
             Provider.provider_type.in_(set(OVERTURE_IMPORT_SERVICE_TYPES.values())),
         )
-        .order_by(OvertureCandidate.id.asc())
+        .order_by(OvertureCandidate.updated_at.desc(), OvertureCandidate.id.desc())
         .all()
     )
     queued = []
     for row, provider in rows:
         metadata = dict(row.first_party_evidence or {}).get("pricing_enrichment") or {}
-        if str(metadata.get("status") or "not_requested") != status:
+        if status == "all" and not metadata:
+            continue
+        current_status = str(metadata.get("status") or "not_requested")
+        if status != "all" and current_status != status:
             continue
         queued.append({
             "candidate_id": row.id,
@@ -426,7 +514,7 @@ def list_pricing_enrichment_queue(
             "provider_id": row.provider_id,
             "provider_status": provider.status,
             "branch_id": row.branch_id,
-            "status": metadata.get("status", "not_requested"),
+            "status": current_status,
             "trigger": metadata.get("trigger"),
             "requested_at": metadata.get("requested_at"),
             "requested_by": metadata.get("requested_by"),
@@ -434,6 +522,16 @@ def list_pricing_enrichment_queue(
             "website_url": (row.first_party_evidence or {}).get("website_url"),
             "last_error": metadata.get("last_error"),
             "permission_id": metadata.get("permission_id"),
+            "pages_checked": metadata.get("pages_checked", 0),
+            "pages_attempted": (metadata.get("fetch_diagnostics") or {}).get("pages_attempted", 0),
+            "pages_fetched": (metadata.get("fetch_diagnostics") or {}).get("pages_fetched", 0),
+            "pages_skipped": (metadata.get("fetch_diagnostics") or {}).get("pages_skipped", {}),
+            "robots_check_error": (metadata.get("fetch_diagnostics") or {}).get("robots_check_error"),
+            "redirects_followed": (metadata.get("fetch_diagnostics") or {}).get("redirects_followed", 0),
+            "linked_external_pdfs": (metadata.get("fetch_diagnostics") or {}).get("linked_external_pdfs", 0),
+            "prices_extracted": metadata.get("prices_extracted", 0),
+            "parser_version": metadata.get("parser_version"),
+            "completed_at": metadata.get("completed_at"),
         })
     start = max(0, offset)
     page_size = min(max(1, limit), 500)

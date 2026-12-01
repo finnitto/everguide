@@ -24,11 +24,11 @@ class Settings(BaseSettings):
     overture_feed_daily_hour: int = 4
     overture_feed_daily_minute: int = 30
     overture_feed_batch_size: int = 500
-    # Deterministic extraction of prices from verified provider-owned websites.
+    # Deterministic extraction from verified provider websites and linked price-list PDFs.
     # Deterministic source-backed extraction has no external AI/API key cost.
     price_enrichment_enabled: bool = True
     price_enrichment_max_pages: int = 6
-    # Follow a short chain of safe, same-provider HTTPS redirects while checking sites.
+    # Follow a short chain of safe, same-host HTTPS redirects while checking sites and prices.
     website_max_redirects: int = Field(default=3, ge=0, le=5)
     # JSON object mapping reviewer IDs to SHA-256 hashes of bearer tokens.
     identity_review_credentials: str = "{}"
