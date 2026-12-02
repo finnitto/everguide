@@ -240,7 +240,7 @@ def _public_price_rows(db: Session, provider: Provider, branch: Branch) -> list[
             or_(PricingEvidence.source_permission_id.is_(None), SourcePermission.permission_status == "approved"),
             PricingEvidence.provider_id == provider.id,
             or_(PricingEvidence.branch_id == branch.id, PricingEvidence.branch_id.is_(None)),
-            PricingEvidence.review_status.in_(("pending", "approved")),
+            PricingEvidence.review_status.in_(("pending", "approved", "auto_approved")),
             or_(PricingEvidence.expires_at.is_(None), PricingEvidence.expires_at >= now),
             or_(PricingEvidence.effective_to.is_(None), PricingEvidence.effective_to >= now),
         )
@@ -253,7 +253,10 @@ def _public_price_rows(db: Session, provider: Provider, branch: Branch) -> list[
         payload = dict(row.evidence_payload or {})
         provenance = payload.get("provenance") if isinstance(payload.get("provenance"), dict) else {}
         extraction_method = provenance.get("extraction_method", "manual")
-        if row.review_status == "approved":
+        if row.review_status == "auto_approved":
+            verification_status = "automatically_checked"
+            verification_label = "Automatically checked · Not reviewed by a person"
+        elif row.review_status == "approved":
             verification_status = "verified"
             verification_label = "Verified by Everguide reviewer"
         elif extraction_method == "deterministic_rules":

@@ -1,9 +1,9 @@
 """Deterministic price extraction for verified Overture provider candidates.
 
-Queueing, extraction and verification are separate states. Rule extraction only
-captures explicit GBP amounts and source-backed descriptions from verified
-provider websites and explicitly linked price-list documents. It does not
-estimate prices, publish providers, or mark price evidence verified.
+Queueing, extraction and review are separate states. Rule extraction captures
+explicit GBP amounts from verified provider sources. A narrow class of explicit
+standard price-list rows is automatically checked; it is never described as
+human verified. This pipeline does not estimate prices or publish providers.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import time
 from difflib import SequenceMatcher
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from html.parser import HTMLParser
 from io import BytesIO
@@ -1471,6 +1471,64 @@ def _branch_context(candidate: OvertureCandidate, branch) -> str:
     )
 
 
+PRICE_AUTO_APPROVAL_VERSION = "standard-price-auto-approval-v1"
+
+
+def _price_auto_approval_reason(price: dict, pages: list[dict], permission: SourcePermission, provider: Provider) -> str | None:
+    """Approve only an explicit standard-list package row on an authorised source."""
+    source_url = str(price.get("source_page_url") or "")
+    parsed = urllib.parse.urlsplit(source_url)
+    host = (parsed.hostname or "").lower().removeprefix("www.")
+    domain = (permission.source_domain or "").lower().removeprefix("www.")
+    if (permission.provider_id != provider.id or permission.permission_status != "approved"
+            or parsed.scheme != "https" or not domain
+            or not (host == domain or host.endswith("." + domain))):
+        return "source_permission_or_domain"
+    if price.get("currency") != "GBP" or price.get("fee_type") != "package":
+        return "not_a_gbp_package"
+    if price.get("price_basis") != "fixed" or price.get("amount_upper") is not None or price["amount"] <= 0:
+        return "variable_or_zero_price"
+    patterns = {
+        ("attended_funeral", "attended_funeral"): r"attended\s+funeral",
+        ("unattended_funeral", "unattended_funeral"): r"unattended\s+funeral",
+        ("unattended_funeral", "unattended_cremation"): r"cremation",
+        ("unattended_funeral", "unattended_burial"): r"burial",
+    }
+    label = patterns.get((price.get("standard_price_list_section"), price.get("service_category")))
+    quote = _normalise_space(price.get("source_quote") or "")
+    if not label or not re.fullmatch(label + r"\s*[:|–—-]?\s*£\s*[\d,]+(?:\.\d{2})?\s*", quote, re.I):
+        return "ambiguous_service_or_price"
+    if _explicit_gbp_amounts(quote) != {price["amount"]}:
+        return "amount_not_uniquely_supported"
+    page = next((p for p in pages if p.get("url") == source_url
+                 and p.get("source_page_number") == price.get("source_page_number")), None)
+    if not page or not re.search(r"standardi[sz]ed\s+price\s+list", str(page.get("title") or "") + " " + str(page.get("text") or ""), re.I):
+        return "standard_list_not_identified"
+    if not page or not any(_normalise_space(line).casefold() == quote.casefold()
+                           for line in (page.get("lines") or str(page.get("text") or "").splitlines())):
+        return "source_row_not_independently_preserved"
+    return None
+
+
+def _automatically_approve_price(db: Session, row: PricingEvidence, candidate: OvertureCandidate) -> None:
+    now = _now()
+    row.review_status = "auto_approved"
+    row.reviewed_by = "system:standard-price-auto-approval-v1"
+    row.reviewed_at = now
+    row.review_notes = "Automatically checked against an explicit standard price-list row; not reviewed by a person."
+    row.expires_at = now + timedelta(days=90)
+    payload = dict(row.evidence_payload or {})
+    provenance = dict(payload.get("provenance") or {})
+    provenance["verification_status"] = "automatically_checked"
+    payload["provenance"] = provenance
+    payload["automatic_decision"] = {"version": PRICE_AUTO_APPROVAL_VERSION, "reason": "explicit_standard_package_row"}
+    row.evidence_payload = payload
+    db.flush()
+    db.add(AuditEvent(entity_type="pricing_evidence", entity_id=row.id,
+                      action="price_automatically_approved", actor=row.reviewed_by,
+                      detail={"candidate_id": candidate.id, "rules_version": PRICE_AUTO_APPROVAL_VERSION}))
+
+
 def _persist_extracted_prices(
     db: Session,
     candidate: OvertureCandidate,
@@ -1483,6 +1541,7 @@ def _persist_extracted_prices(
     created = 0
     already_present = 0
     for price in prices:
+        auto_reason = _price_auto_approval_reason(price, pages, source_permission, provider)
         group_name = price.get("option_group_name")
         option_group_id = _option_group_id(provider.id, candidate.branch_id, group_name)
         existing = (
@@ -1493,12 +1552,14 @@ def _persist_extracted_prices(
                 PricingEvidence.source_url == price["source_page_url"],
                 PricingEvidence.service_name == price["service_name"],
                 PricingEvidence.amount == price["amount"],
-                PricingEvidence.review_status != "rejected",
             )
             .all()
         )
         matching = next((row for row in existing if row.option_group_id == option_group_id), None)
-        pending = matching if matching and matching.review_status == "pending" else None
+        if matching and matching.review_status == "rejected":
+            already_present += 1
+            continue
+        pending = matching if matching and matching.review_status in ("pending", "auto_approved") else None
         if pending is None:
             pending = next((row for row in existing
                             if row.review_status == "pending" and row.option_group_id is None), None)
@@ -1545,12 +1606,23 @@ def _persist_extracted_prices(
                     "source_page_sha256": price["source_page_sha256"],
                 },
             }
+            if auto_reason is None:
+                _automatically_approve_price(db, pending, candidate)
+            else:
+                pending.review_status = "pending"
+                pending.reviewed_by = None
+                pending.reviewed_at = None
+                pending.review_notes = None
+                pending.expires_at = None
+                payload = dict(pending.evidence_payload)
+                payload["automatic_decision"] = {"version": PRICE_AUTO_APPROVAL_VERSION, "reason": auto_reason}
+                pending.evidence_payload = payload
             already_present += 1
             continue
         if matching or any(row.review_status != "pending" for row in existing):
             already_present += 1
             continue
-        db.add(PricingEvidence(
+        row = PricingEvidence(
             provider_id=provider.id,
             branch_id=candidate.branch_id,
             service_category=price["service_category"],
@@ -1600,8 +1672,40 @@ def _persist_extracted_prices(
                 },
             },
             review_status="pending",
-        ))
+        )
+        db.add(row)
+        if auto_reason is None:
+            _automatically_approve_price(db, row, candidate)
+        else:
+            payload = dict(row.evidence_payload)
+            payload["automatic_decision"] = {"version": PRICE_AUTO_APPROVAL_VERSION, "reason": auto_reason}
+            row.evidence_payload = payload
         created += 1
+    # Only retire automatic evidence when its exact source page was inspected.
+    inspected = {(p.get("url"), p.get("source_page_number")) for p in pages}
+    found = {(p["source_page_url"], p.get("source_page_number"), p["service_name"].casefold(),
+              p["amount"], _option_group_id(provider.id, candidate.branch_id, p.get("option_group_name")))
+             for p in prices}
+    db.flush()
+    automatic_rows = db.query(PricingEvidence).filter(
+        PricingEvidence.provider_id == provider.id,
+        PricingEvidence.branch_id == candidate.branch_id,
+        PricingEvidence.review_status == "auto_approved",
+        PricingEvidence.evidence_payload["provenance"]["overture_candidate_id"].as_integer() == candidate.id,
+    ).all()
+    for row in automatic_rows:
+        provenance = (row.evidence_payload or {}).get("provenance") or {}
+        page_key = (row.source_url, provenance.get("source_page_number"))
+        row_key = (*page_key, row.service_name.casefold(), row.amount, row.option_group_id)
+        if page_key in inspected and row_key not in found:
+            row.review_status = "requires_update"
+            row.reviewed_by = "system:standard-price-auto-approval-v1"
+            row.reviewed_at = _now()
+            row.review_notes = "The previously approved price was not found when its source page was rechecked."
+            row.expires_at = None
+            db.add(AuditEvent(entity_type="pricing_evidence", entity_id=row.id,
+                              action="automatic_price_requires_update", actor=row.reviewed_by,
+                              detail={"candidate_id": candidate.id, "rules_version": PRICE_AUTO_APPROVAL_VERSION}))
     return created, already_present
 
 
@@ -1818,7 +1922,7 @@ def enrich_overture_candidate_prices(self, candidate_id: int):
                 "prices_extracted": len(prices),
                 "price_records_created": created,
                 "price_records_already_present": already_present,
-                "verification_status": "unverified",
+                "verification_status": "automatic_or_pending_review",
                 "extraction_method": "deterministic_rules",
             },
         ))

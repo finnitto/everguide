@@ -56,7 +56,10 @@ type PriceEvidence = {
   source_retrieved_at: string;
   evidence_sha256: string;
   evidence_excerpt?: string | null;
+  review_status: string;
+  review_notes?: string | null;
   evidence_payload?: {
+    automatic_decision?: { reason?: string; version?: string };
     provenance?: {
       extraction_method?: string;
       verification_status?: string;
@@ -71,6 +74,16 @@ type PriceEvidence = {
     };
   };
   verification_label?: string;
+};
+
+const exceptionReasons: Record<string, string> = {
+  source_permission_or_domain: "The price source could not be matched to an approved provider domain.",
+  not_a_gbp_package: "This is not a GBP package price covered by the automatic rules.",
+  variable_or_zero_price: "This price is variable, a range, or zero.",
+  ambiguous_service_or_price: "The service or price needs a closer look.",
+  standard_list_not_identified: "The page was not identified as a standardised price list.",
+  amount_not_uniquely_supported: "The source quotation does not uniquely support this amount.",
+  source_row_not_independently_preserved: "The complete source row could not be independently matched.",
 };
 
 function formatAmount(row: PriceEvidence) {
@@ -112,7 +125,7 @@ export default function PricingReviewPage() {
     if (!token) return;
     try {
       const [priceResponse, sourceResponse, queueResponse] = await Promise.all([
-        apiFetch(`${API}/api/v1/evidence/pricing?review_status=pending&limit=500`),
+        apiFetch(`${API}/api/v1/evidence/pricing?review_status=exceptions&limit=500`),
         apiFetch(`${API}/api/v1/enrichment/sources`),
         apiFetch(`${API}/api/v1/overture/pricing-enrichment/queue?status=awaiting_permission&limit=500`),
       ]);
@@ -363,7 +376,7 @@ export default function PricingReviewPage() {
         <div className="card-heading">
           <div>
             <h2>Pending extracted prices</h2>
-            <p>These records are visible to users with an explicit “Rule-extracted · Not verified” label until you approve them.</p>
+            <p>Pending rule-extracted prices are labelled as unverified. Prices whose source changed or whose automatic check expired are hidden until refreshed.</p>
           </div>
           <span className="count-chip">{items.length} awaiting review</span>
         </div>
@@ -382,6 +395,7 @@ export default function PricingReviewPage() {
                     <small>Provider #{row.provider_id} · Branch {row.branch_id ?? "provider-wide"} · Overture candidate #{provenance.overture_candidate_id ?? "not linked"} · GERS {provenance.gers_id ?? "not recorded"}</small>
                     <small>{provenance.extraction_method || "manual capture"} · Parser {provenance.parser_version || "not recorded"} · Confidence {typeof provenance.extraction_confidence === "number" ? `${Math.round(provenance.extraction_confidence * 100)}%` : "not supplied"} · Retrieved {new Date(row.source_retrieved_at).toLocaleString("en-GB")}</small>
                     {provenance.source_format && <small>Source format: {provenance.source_format}{provenance.source_page_number ? ` · PDF page ${provenance.source_page_number}` : ""}</small>}
+                    <small>Review needed: {row.review_status === "auto_approved" ? "The automatic check has expired; re-run enrichment to refresh the source." : row.review_notes || exceptionReasons[row.evidence_payload?.automatic_decision?.reason || ""] || "This price has not yet been assessed against the current automatic rules."}</small>
                     <div className="review-note">
                       <strong>Source quotation</strong>
                       <p>“{row.evidence_excerpt || "No quotation supplied"}”</p>
@@ -391,7 +405,7 @@ export default function PricingReviewPage() {
                     </div>
                   </div>
                   <div className="provider-actions price-review-actions">
-                    <span className="status-pill status-needs_review">Rule-extracted · Not verified</span>
+                    <span className="status-pill status-needs_review">{row.review_status === "requires_update" ? "Source needs updating" : row.review_status === "auto_approved" ? "Automatic check expired" : "Rule-extracted · Not verified"}</span>
                     <button className="primary-button" disabled={busyId === row.id} onClick={() => void decide(row, "approved")}>
                       {busyId === row.id ? "Saving…" : "Approve as verified"}
                     </button>

@@ -62,6 +62,74 @@ def _price_payload(url, amount=3250):
     }
 
 
+@pytest.mark.parametrize("source_format", ["html", "pdf"])
+def test_standard_price_automatic_approval_and_source_change(source_format):
+    from app.pricing_enrichment import _persist_extracted_prices
+    from app.models import AuditEvent
+
+    engine, factory = _factory()
+    db = factory()
+    provider, branch, candidate, permission = _seed_approved_candidate(db)
+    page = {"url": "https://example-funerals.co.uk/prices", "title": "Standardised price list",
+            "text": "Attended funeral £2,400\nUnattended funeral\nCremation £1,200",
+            "source_format": source_format, "sha256": "a" * 64}
+    prices = _validate_extracted_prices(_extract_rule_based_prices([page]), [page])
+    _persist_extracted_prices(db, candidate, provider, [page], prices, source_permission=permission)
+    db.commit()
+    approved = db.query(PricingEvidence).filter_by(review_status="auto_approved").all()
+    assert approved
+    assert all(row.expires_at is not None for row in approved)
+    assert db.query(AuditEvent).filter_by(action="price_automatically_approved").count() == len(approved)
+    public = public_search("RM17", limit=50, db=db)["items"][0]["prices"]
+    assert any(row["verification_status"] == "automatically_checked" for row in public)
+    from datetime import datetime, timedelta, timezone
+    from app.routers.evidence import list_pricing
+    approved[0].expires_at = datetime.now(timezone.utc) - timedelta(days=1)
+    db.commit()
+    exceptions = list_pricing(review_status="exceptions", limit=100, offset=0, db=db)
+    assert approved[0].id in {row["id"] for row in exceptions["items"]}
+    assert approved[0].id not in {row["id"] for row in public_search("RM17", limit=50, db=db)["items"][0]["prices"]}
+    _persist_extracted_prices(db, candidate, provider, [page], prices, source_permission=permission)
+    db.commit()
+    assert approved[0].expires_at.replace(tzinfo=timezone.utc) > datetime.now(timezone.utc)
+    changed_page = {**page, "text": "Attended funeral £2,500", "sha256": "b" * 64}
+    changed_prices = _validate_extracted_prices(_extract_rule_based_prices([changed_page]), [changed_page])
+    _persist_extracted_prices(db, candidate, provider, [changed_page], changed_prices, source_permission=permission)
+    db.commit()
+    assert all(row.review_status == "requires_update" for row in approved)
+    assert db.query(AuditEvent).filter_by(action="automatic_price_requires_update").count() == len(approved)
+    from fastapi import HTTPException
+    exceptions = list_pricing(review_status="exceptions", limit=100, offset=0, db=db)
+    assert {row["id"] for row in exceptions["items"]}.issuperset(row.id for row in approved)
+    with pytest.raises(HTTPException) as exc:
+        decide_pricing(approved[0].id, EvidenceDecisionIn(review_status="approved"), reviewer="test", db=db)
+    assert exc.value.status_code == 409
+    db.close()
+    engine.dispose()
+
+
+def test_automatic_price_rules_hold_ambiguous_and_unapproved_sources():
+    from app.pricing_enrichment import _price_auto_approval_reason
+
+    engine, factory = _factory()
+    db = factory()
+    provider, _, _, permission = _seed_approved_candidate(db)
+    quote = "Attended funeral £2,400"
+    page = {"url": "https://example-funerals.co.uk/prices", "title": "Standardised price list", "text": quote}
+    price = {"source_page_url": page["url"], "currency": "GBP", "fee_type": "package",
+             "price_basis": "fixed", "amount": Decimal("2400.00"), "amount_upper": None,
+             "standard_price_list_section": "attended_funeral", "service_category": "attended_funeral",
+             "source_quote": quote}
+    assert _price_auto_approval_reason(price, [page], permission, provider) is None
+    assert _price_auto_approval_reason({**price, "source_quote": "Attended funeral from £2,400"}, [page], permission, provider)
+    assert _price_auto_approval_reason({**price, "amount": Decimal("0")}, [page], permission, provider)
+    assert _price_auto_approval_reason(price, [{**page, "text": "Other content"}], permission, provider)
+    permission.permission_status = "blocked"
+    assert _price_auto_approval_reason(price, [page], permission, provider) == "source_permission_or_domain"
+    db.close()
+    engine.dispose()
+
+
 def test_price_page_parser_captures_price_link_anchor_text():
     parser = _VisiblePageParser()
     parser.feed('<html><title>Example</title><a href="/services">Our services</a><a href="/fees">Our price list</a></html>')

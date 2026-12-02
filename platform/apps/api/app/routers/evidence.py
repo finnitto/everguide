@@ -10,7 +10,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -206,7 +206,10 @@ def _record_dict(row) -> dict:
         provenance = payload.get("provenance") if isinstance(payload, dict) else {}
         provenance = provenance if isinstance(provenance, dict) else {}
         extraction_method = provenance.get("extraction_method", "manual")
-        if row.review_status == "approved":
+        if row.review_status == "auto_approved":
+            verification_status = "automatically_checked"
+            verification_label = "Automatically checked · Not reviewed by a person"
+        elif row.review_status == "approved":
             verification_status = "verified"
             verification_label = "Verified by Everguide reviewer"
         elif row.review_status == "rejected":
@@ -255,8 +258,13 @@ def _list_records(db: Session, model, provider_id, branch_id, review_status, inc
     if branch_id is not None:
         query = query.filter(model.branch_id == branch_id)
     if review_status is not None:
-        query = query.filter(model.review_status == review_status)
-    if not include_expired:
+        if model is PricingEvidence and review_status == "exceptions":
+            query = query.filter(or_(model.review_status.in_(("pending", "requires_update")),
+                                     and_(model.review_status == "auto_approved",
+                                          model.expires_at.is_not(None), model.expires_at < _now())))
+        else:
+            query = query.filter(model.review_status == review_status)
+    if not include_expired and not (model is PricingEvidence and review_status == "exceptions"):
         now = _now()
         expiry_conditions = [or_(model.expires_at.is_(None), model.expires_at >= now)]
         for expiry_field in ("effective_to", "valid_to"):
@@ -299,6 +307,10 @@ def _decide_evidence(db: Session, model, evidence_id: int, payload: EvidenceDeci
     row = db.get(model, evidence_id)
     if not row:
         raise HTTPException(404, "Evidence record not found")
+    if (isinstance(row, PricingEvidence) and payload.review_status == "approved"
+            and row.review_status == "requires_update"
+            and row.reviewed_by == "system:standard-price-auto-approval-v1"):
+        raise HTTPException(409, "The source has changed; capture refreshed evidence before approving this price.")
     if payload.review_status == "approved":
         now = _now()
         for field_name in ("expires_at", "effective_to", "valid_to"):
@@ -360,6 +372,7 @@ def evidence_summary(provider_id: int | None = None, db: Session = Depends(get_d
             "total": query.count(),
             "pending_review": query.filter(model.review_status == "pending").count(),
             "approved": query.filter(model.review_status == "approved").count(),
+            "automatically_approved": query.filter(model.review_status == "auto_approved").count() if model is PricingEvidence else 0,
             "rejected": query.filter(model.review_status == "rejected").count(),
         }
     return result
