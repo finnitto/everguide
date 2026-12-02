@@ -1,7 +1,8 @@
 import io
 from types import SimpleNamespace
+from datetime import datetime, timedelta, timezone
 
-from app.overture_publication import lookup_postcodes, postcode_location_reason, publish_eligible_draft
+from app.overture_publication import lookup_postcodes, postcode_location_reason, publish_eligible_draft, publication_retry_due
 
 
 def test_postcode_location_checks_distance_and_country():
@@ -58,3 +59,17 @@ def test_periodic_publication_does_not_run_when_disabled(monkeypatch):
     from app import overture_tasks
     monkeypatch.setattr(overture_tasks.settings, "overture_auto_publish", False)
     assert overture_tasks.schedule_overture_publication.run() == {"status": "disabled"}
+
+
+def test_scheduled_retry_skips_permanent_holds_and_bounds_transient_failures():
+    now = datetime(2026, 12, 2, 12, tzinfo=timezone.utc)
+    gate = {"status": "held", "checked_at": now.isoformat(), "reasons": ["existing_provider_or_branch_conflict"]}
+    candidate = SimpleNamespace(assessment={"publication_gate": gate}, last_checked_at=now - timedelta(days=1))
+    assert not publication_retry_due(candidate, now=now + timedelta(days=7))
+    gate["reasons"] = ["postcode_lookup_unavailable_or_not_found"]
+    assert not publication_retry_due(candidate, now=now + timedelta(hours=5))
+    assert publication_retry_due(candidate, now=now + timedelta(hours=6))
+    gate["attempt_count"] = 4
+    assert not publication_retry_due(candidate, now=now + timedelta(days=1))
+    candidate.last_checked_at = now + timedelta(minutes=1)
+    assert publication_retry_due(candidate, now=now + timedelta(days=1))

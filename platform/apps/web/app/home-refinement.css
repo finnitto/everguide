@@ -1,0 +1,33 @@
+/* Keep the home page calm while making smaller text and actions easier to use. */
+.public-home h1{font-size:clamp(42px,4vw,61px);letter-spacing:-.04em}
+.public-home h1 em,.public-home h2 em{color:#426d55}
+.home-nav nav{font-size:14px;color:#42634f}
+.home-kicker{font-size:11px;color:#41664f;letter-spacing:1.45px}
+.hero-description{font-size:16px;line-height:1.65;color:#385c48}
+.search-field input{font-size:15px;color:#234735}
+.search-field input::placeholder{color:#536f60;opacity:1}
+.public-home .search-field:focus-within{outline:none}
+.public-home .search-field input:focus-visible{outline:none}
+.public-home .home-search:focus-within{border-color:#5b9570;box-shadow:0 0 0 3px rgba(92,151,111,.22),0 14px 40px rgba(60,112,83,.09)}
+.home-search button{font-size:14px}
+.search-reassurance{font-size:13px;color:#496a57}
+.intro-heading>p{font-size:14px;line-height:1.55;color:#425f4d}
+.home-cards article{cursor:default}
+.home-cards article:hover{transform:none;box-shadow:0 15px 40px #2b514308}
+.home-card-number{font-size:11px;color:#52745c;letter-spacing:1.1px}
+.home-cards p{font-size:14px;line-height:1.5;color:#425f4d}
+.home-card-link{display:inline-flex;align-items:center;gap:8px;margin-top:10px;font-size:13px;font-weight:700;color:#225e40}
+.home-card-link:hover{text-decoration:underline}
+.home-approach>div:last-child>p:not(.home-kicker){font-size:14px;color:#496956}
+.home-footer p,.home-footer small,.footer-links{font-size:12px;color:#546f5e}
+@media (min-width:851px){
+  .public-home h1{font-size:clamp(43px,3.9vw,61px)}
+  .hero-description{font-size:15px}
+  .intro-heading>p,.home-cards p{font-size:14px}
+  .home-cards article{padding:14px 19px}
+}
+@media (max-width:650px){
+  .public-home h1{font-size:clamp(40px,10vw,56px)}
+  .home-nav .nav-search{font-size:12px}
+  .home-search button{font-size:14px}
+}

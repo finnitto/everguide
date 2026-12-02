@@ -1,0 +1,79 @@
+/* Public: more editorial contrast, generous spacing and a real visual anchor. */
+.public-home{background:#fbfbf8;color:#1a3d35}
+.home-nav{height:88px;max-width:1530px}
+.home-nav .nav-search{background:#1c5142;border-color:#1c5142;color:#fff;padding:13px 18px}
+.home-nav .nav-search:hover{color:#fff;background:#113d32}
+.home-hero{background:linear-gradient(125deg,#f4f6ee 0%,#e8f2e8 55%,#dbece0 100%)}
+.home-hero-inner{grid-template-columns:minmax(0,1fr) minmax(0,.88fr);gap:7%;min-height:675px;padding-top:58px;padding-bottom:62px}
+.public-home h1{font-size:clamp(54px,5.5vw,82px);line-height:1.02;letter-spacing:-3.2px;color:#163f33}
+.public-home h1 em{color:#638f77}
+.hero-description{color:#536e60;font-size:16px;max-width:520px}
+.home-kicker{color:#477661;letter-spacing:2px}
+.home-search{padding:8px;border-color:#d6e6d9;box-shadow:0 18px 50px #345c4118}
+.home-search button{background:#163f33;padding:0 22px}
+.hero-art{min-height:500px;border:9px solid #ffffffbd;border-radius:210px 210px 26px 26px;background:#dce9d9 url('/garden-hero.png') center 54%/cover no-repeat;box-shadow:0 24px 65px #365b3a25;isolation:isolate}
+.hero-art::after{content:"";position:absolute;inset:0;border-radius:inherit;background:linear-gradient(180deg,transparent 48%,#1a403e25);z-index:-1}
+.hero-art .art-glow,.hero-art .art-orbit,.hero-art .botanical{display:none}
+.floating-note{left:-31px;bottom:34px;padding:15px 20px;background:#ffffffdd;box-shadow:0 12px 35px #153f3420}
+.home-cards article{background:#fff;border-color:#e5ede6;box-shadow:0 15px 40px #2b514308;transition:transform .2s,box-shadow .2s}
+.home-cards article:hover{transform:translateY(-4px);box-shadow:0 20px 40px #2b514315}
+.home-cards h3{color:#1d4939;font-size:23px}
+.home-cards p,.intro-heading>p{color:#5c7667}
+.home-approach{background:#e1eee3}
+.public-home .home-footer{border-top:1px solid #e5ede7}
+
+/* Admin: a higher-contrast navigation rail and layered glass workspace. */
+.modern-admin{background:radial-gradient(ellipse at 100% 0,#d9eae2 0,transparent 34%),radial-gradient(ellipse at 16% 82%,#e4e4f0 0,transparent 35%),#edf2ef}
+.modern-sidebar{background:linear-gradient(175deg,#173d35,#102c28);border-right:1px solid #365b4e;box-shadow:12px 0 35px #143e2b12}
+.modern-brand{color:#fff}.modern-brand small{color:#86a69a}
+.modern-sidebar .brand-mark{background:#7eb99a;color:#123d30;box-shadow:none}
+.modern-sidebar .nav-label{color:#81a598}
+.modern-sidebar nav a{color:#b1c9bf}
+.modern-sidebar nav a:hover,.modern-sidebar nav a.nav-active{background:#ffffff1c;color:#fff}
+.modern-sidebar nav a.nav-active{box-shadow:inset 3px 0 #9ad3b0}
+.sidebar-footer{border-color:#ffffff25;color:#d9e9e0}.sidebar-footer small{color:#93b1a4}
+.modern-topbar{background:#ffffff38;border-color:#ffffff91;backdrop-filter:blur(14px)}
+.breadcrumb{color:#678679}.breadcrumb span{color:#a3baaf}
+.glass-panel{background:#ffffffbe;border-color:#ffffff;box-shadow:0 18px 45px #2148330d,0 1px 2px #2449380b}
+.metric-card{border-radius:17px;min-height:143px;padding:21px 22px}
+.metric-card strong{font-size:35px;color:#163e31}
+.metric-card small{color:#617e6e}
+.metric-top{color:#567466}
+.metric-icon{width:40px;height:40px;border-radius:12px}
+.metric-icon.mint{background:#dcefe4;color:#36724e}.metric-icon.blue{background:#e0eff1;color:#42788b}.metric-icon.violet{background:#ede8f8;color:#755ba3}.metric-icon.amber{background:#fbedd6;color:#a36f1f}
+.dashboard-heading h1{font-size:clamp(34px,3.2vw,46px);color:#133f31}
+.dashboard-heading p:not(.overline),.section-heading p:not(.overline),.quick-panel p:not(.overline){color:#647e70}
+.modern-btn.primary{background:#195541;box-shadow:0 10px 22px #1955412b}
+.modern-btn.soft{background:#f8fcf9;border-color:#d5e5da;color:#315d48}
+.quick-panel{background:linear-gradient(150deg,#d9efe0,#e8f4eb);border-color:#f5fff7}
+.modern-admin .overline{color:#668e7b}
+.pipeline-rows small,.activity-details small,.exception-main small{color:#6e887a}
+.activity-row,.exception-row{border-color:#e5eee8}
+.modern-admin .modern-footer{color:#688579}
+.modern-pricing{background:radial-gradient(ellipse at 92% 0,#dceee2,transparent 37%),#edf2ef}
+@media(max-width:850px){.home-hero-inner{gap:4%;min-height:570px}.hero-art{min-height:390px}.floating-note{left:-12px}}
+@media(max-width:700px){.modern-sidebar{background:#173d35}.modern-sidebar nav a{color:#c4dacf}.modern-sidebar nav a.nav-active{box-shadow:inset 0 -3px #9ad3b0}.metric-card{min-height:125px;padding:16px}.metric-card strong{font-size:29px}}
+@media(max-width:650px){.home-hero-inner{display:flex;padding-top:54px;padding-bottom:35px}.public-home h1{font-size:clamp(46px,12vw,62px);letter-spacing:-2px}.hero-art{width:calc(100% - 18px);min-height:330px;margin:28px 0 0 18px;border-radius:150px 150px 20px 20px}.floating-note{left:-16px;bottom:18px}.home-nav{height:70px}.home-approach{padding-top:55px;padding-bottom:55px}}
+
+/* Keep the three introductory options in the first desktop viewport. */
+@media (min-width:851px){
+  .home-nav{height:68px}
+  .home-hero-inner{min-height:0;padding-top:24px;padding-bottom:24px;gap:6%}
+  .public-home h1{font-size:clamp(46px,4.4vw,68px);margin:15px 0;line-height:1.03}
+  .hero-description{font-size:14px;line-height:1.6}
+  .home-search{margin-top:19px}
+  .search-reassurance{margin-top:10px}
+  .hero-art{min-height:310px;max-height:340px;border-radius:165px 165px 22px 22px}
+  .home-intro{padding-top:24px;padding-bottom:48px}
+  .intro-heading{align-items:flex-end;margin-bottom:14px;gap:30px}
+  .intro-heading .home-kicker{margin:0}
+  .intro-heading h2{font-size:clamp(27px,2.4vw,34px);margin-top:8px}
+  .intro-heading>p{font-size:12px;line-height:1.5}
+  .home-cards{gap:12px}
+  .home-cards article{min-height:0;padding:15px 19px}
+  .home-card-icon{width:32px;height:32px;border-radius:10px}
+  .home-card-icon svg{width:18px;height:18px}
+  .home-card-number{margin-top:9px}
+  .home-cards h3{font-size:19px;margin:6px 0}
+  .home-cards p{font-size:12px;line-height:1.5}
+}

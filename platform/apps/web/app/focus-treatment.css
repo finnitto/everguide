@@ -1,0 +1,63 @@
+/* One rounded focus treatment for composite search boxes and standalone fields. */
+.exception-filters,.exception-pagination{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap;margin-top:18px}
+.exception-filters label{display:grid;gap:6px;font-size:11px;font-weight:700;color:#456d59;flex:1;min-width:190px}
+.exception-filters input,.exception-filters select{width:100%;padding:11px 12px;border:1px solid #dce8e0;border-radius:10px;background:#ffffffbf;color:#294b3c;font:inherit;font-size:12px}
+.exception-pagination{justify-content:flex-end;color:#678276;font-size:12px}
+.directory-page .directory-search{max-width:1100px;flex-wrap:wrap}
+.directory-page .directory-search select{border:1px solid #dce9de;border-radius:9px;padding:11px;color:#345f49;background:#f8fbf8;font:inherit;font-size:12px;max-width:220px}
+.directory-pagination{display:flex;justify-content:center;align-items:center;gap:16px;margin:25px 0;color:#526f5e;font-size:12px}
+.directory-pagination button{border:1px solid #dce9de;border-radius:9px;padding:10px 14px;background:#fff;color:#315e48;cursor:pointer}
+.directory-pagination button:disabled{opacity:.45;cursor:not-allowed}
+.listing-distance{color:#3e7656;font-size:11px}
+.profile-shell{max-width:1100px}.profile-back{display:inline-block;margin-bottom:24px;color:#3d7555;font-size:13px;font-weight:700}.profile-hero{margin-bottom:25px}.profile-hero h1{font:700 clamp(30px,4vw,46px) Inter,"Segoe UI",Arial,sans-serif;letter-spacing:-1.5px;color:#173e32;margin:0}.profile-hero>p:last-child,.profile-grid p,.profile-prices>p{font-size:13px;line-height:1.6;color:#5a7664}.profile-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.profile-grid h2,.profile-prices h2{font:700 18px Inter,"Segoe UI",Arial,sans-serif;letter-spacing:-.4px;color:#254d3c;margin:0 0 12px}.profile-grid ul{color:#526f5e;font-size:13px;line-height:1.8}.profile-prices{margin-top:16px}.profile-prices .price-item{padding:14px 0}@media(max-width:650px){.profile-grid{grid-template-columns:1fr}}
+@media(max-width:650px){.directory-page .directory-search select{flex:1;max-width:none;min-width:140px}}
+.directory-page .directory-search:focus-within {
+  border-color: #5b9570;
+  box-shadow: 0 0 0 3px rgba(92, 151, 111, .22), 0 14px 40px rgba(60, 112, 83, .09);
+}
+
+.result-tools { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+.compare-jump { color: #174c3d; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+.comparison-panel { margin: 2rem 0; padding: clamp(1rem, 3vw, 2rem); border: 1px solid #dbe9df; border-radius: 20px; background: #fff; box-shadow: 0 12px 35px rgba(31, 69, 51, .06); }
+.comparison-heading h2 { margin: .5rem 0; }
+.comparison-heading p { color: #597166; }
+.comparison-scroll { overflow-x: auto; margin-top: 1.5rem; }
+.comparison-scroll table { width: 100%; min-width: 620px; border-collapse: collapse; text-align: left; }
+.comparison-scroll th, .comparison-scroll td { padding: 1rem; border-bottom: 1px solid #e5eee7; vertical-align: top; }
+.comparison-scroll th { color: #194d3d; }
+.comparison-scroll small { display: block; margin-top: .35rem; color: #647d70; font-weight: 400; }
+.comparison-scroll th button { display: block; margin-top: .5rem; padding: 0; border: 0; background: transparent; color: #426e59; text-decoration: underline; cursor: pointer; }
+.comparison-price + .comparison-price { margin-top: 1rem; }
+.comparison-price a { display: inline-block; margin-top: .35rem; color: #24654e; font-size: .85rem; }
+.comparison-missing { color: #788c80; }
+
+.directory-page .directory-search input:focus-visible {
+  outline: none;
+}
+
+.modern-admin input:not([type="checkbox"]):not([type="radio"]):focus,
+.modern-admin textarea:focus,
+.modern-admin select:focus,
+.modern-pricing input:not([type="checkbox"]):not([type="radio"]):focus,
+.modern-pricing textarea:focus,
+.modern-pricing select:focus {
+  outline: none;
+  border-color: #5b9570 !important;
+  border-radius: 10px !important;
+  box-shadow: 0 0 0 3px rgba(92, 151, 111, .22);
+}
+
+/* System high-contrast modes may remove shadows; retain a visible focus ring. */
+@media (forced-colors: active) {
+  .public-home .search-field input:focus-visible,
+  .directory-page .directory-search input:focus-visible,
+  .modern-admin input:focus-visible,
+  .modern-admin textarea:focus-visible,
+  .modern-admin select:focus-visible,
+  .modern-pricing input:focus-visible,
+  .modern-pricing textarea:focus-visible,
+  .modern-pricing select:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}

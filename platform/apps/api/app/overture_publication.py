@@ -5,8 +5,41 @@ import math
 import json
 import urllib.error
 import urllib.request
+from datetime import datetime, timedelta, timezone
 
 from app.candidate_quality import is_valid_uk_postcode
+
+TRANSIENT_PUBLICATION_REASONS = {"postcode_lookup_unavailable_or_not_found"}
+PUBLICATION_RETRY_DELAY = timedelta(hours=6)
+PUBLICATION_MAX_ATTEMPTS = 4
+
+
+def _timestamp(value):
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except (ValueError, TypeError):
+            return None
+    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+
+
+def publication_retry_due(candidate, *, now=None):
+    """Retry transient holds within a bound, or when assessment evidence changes."""
+    gate = dict((candidate.assessment or {}).get("publication_gate") or {})
+    if gate.get("status") != "held":
+        return True
+    checked = _timestamp(gate.get("checked_at"))
+    assessed = _timestamp(candidate.last_checked_at)
+    if checked and assessed and assessed > checked:
+        return True
+    reasons = set(gate.get("reasons") or [])
+    if not reasons or not reasons.issubset(TRANSIENT_PUBLICATION_REASONS):
+        return False
+    if int(gate.get("attempt_count") or 1) >= PUBLICATION_MAX_ATTEMPTS:
+        return False
+    return checked is None or (now or datetime.now(timezone.utc)) >= checked + PUBLICATION_RETRY_DELAY
 
 
 def lookup_postcodes(postcodes: list[str], *, opener=None) -> dict[str, dict | None]:

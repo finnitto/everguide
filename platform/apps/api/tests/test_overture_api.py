@@ -7,6 +7,30 @@ from app.identity_review_auth import require_identity_reviewer
 from app.main import app
 
 
+def test_review_queue_includes_publication_holds_and_supports_search_and_pagination():
+    from app.models import OvertureCandidate
+    from app.routers.overture import list_overture_candidates
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine)()
+    try:
+        db.add_all([
+            OvertureCandidate(gers_id="g-1", candidate_name="Alpha", postcode="RM17 5LS", status="enrichment_approved", outcome="enrichment_approved", assessment={"publication_gate": {"status": "held", "reasons": ["postcode_coordinate_mismatch"]}}, raw_data={}),
+            OvertureCandidate(gers_id="g-2", candidate_name="Beta", status="exception_review", outcome="exception_review", assessment={}, raw_data={}),
+            OvertureCandidate(gers_id="g-3", candidate_name="Gamma", status="enrichment_approved", outcome="enrichment_approved", assessment={}, raw_data={}),
+        ])
+        db.commit()
+        queue = list_overture_candidates(queue="review", db=db)
+        assert queue["count"] == 2
+        held = list_overture_candidates(queue="publication_held", q="mismatch", db=db)
+        assert held["count"] == 1 and held["items"][0]["candidate_name"] == "Alpha"
+        page = list_overture_candidates(queue="review", limit=1, offset=1, db=db)
+        assert page["count"] == 2 and page["items"][0]["candidate_name"] == "Beta"
+    finally:
+        db.close()
+        engine.dispose()
+
+
 def test_manual_overture_import_endpoint_is_retired():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)

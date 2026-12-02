@@ -88,8 +88,13 @@ def publish_overture_drafts(self, run_id: int):
                 key = "published" if published else "held"
                 outcomes[key] = int(outcomes.get(key, 0)) + 1
                 assessment = dict(candidate.assessment or {})
+                previous_gate = dict(assessment.get("publication_gate") or {})
+                from app.overture_publication import _timestamp
+                previous_checked = _timestamp(previous_gate.get("checked_at"))
+                last_assessed = _timestamp(candidate.last_checked_at)
+                attempts = 0 if previous_checked and last_assessed and last_assessed > previous_checked else int(previous_gate.get("attempt_count") or 0)
                 assessment["outcome"] = candidate.outcome
-                assessment["publication_gate"] = {"status": key, "reasons": decision["reasons"], "run_id": run_id, "checked_at": _now().isoformat()}
+                assessment["publication_gate"] = {"status": key, "reasons": decision["reasons"], "run_id": run_id, "checked_at": _now().isoformat(), "attempt_count": attempts + 1}
                 candidate.assessment = assessment
             outcomes["missing"] = int(outcomes.get("missing", 0)) + len(batch) - len(candidates)
             run.records_processed = offset + len(batch)
@@ -116,7 +121,7 @@ def schedule_overture_publication():
     from app.routers.overture import start_publication_run
     db = SessionLocal()
     try:
-        return start_publication_run(reviewer="system:overture_publication", db=db)
+        return start_publication_run(retry_held=False, reviewer="system:overture_publication", db=db)
     finally:
         db.close()
 

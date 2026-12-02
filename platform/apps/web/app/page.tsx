@@ -1,32 +1,16 @@
 import Link from "next/link";
 
+function Mark() {
+  return <span className="public-mark" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none"><path d="M16 5c-1.8 5.7-5.3 9.3-10.5 11 5.2 1.7 8.7 5.3 10.5 11 1.8-5.7 5.3-9.3 10.5-11C21.3 14.3 17.8 10.7 16 5Z" stroke="currentColor" strokeWidth="1.4"/><circle cx="16" cy="16" r="2" fill="currentColor"/></svg></span>;
+}
+
 export default function Home() {
-  return (
-    <main>
-      <header className="topbar">
-        <Link className="brand" href="/">everguide<span>.</span></Link>
-        <nav aria-label="Main navigation">
-          <a href="#how-it-works">How it works</a>
-          <Link href="/admin">Administration</Link>
-        </nav>
-      </header>
-      <section className="hero">
-        <div className="eyebrow">A clearer way to find funeral care</div>
-        <h1>Find the right support,<br /><em>when it matters most.</em></h1>
-        <p className="intro">Search and compare funeral directors across England. Clear information can help you take the next step with confidence.</p>
-        <form className="search" action="/search" method="get">
-          <label className="sr-only" htmlFor="location">Town, city or postcode</label>
-          <input id="location" name="location" placeholder="Enter a town, city or postcode" />
-          <button type="submit">Find funeral directors</button>
-        </form>
-        <p className="hint">The directory search experience is being built.</p>
-      </section>
-      <section className="principles" id="how-it-works">
-        <article><div className="number">01</div><h2>Explore local options</h2><p>Find funeral service providers by location and discover the services they offer.</p></article>
-        <article><div className="number">02</div><h2>Understand your choices</h2><p>Review provider information and available pricing in a clear, consistent format.</p></article>
-        <article><div className="number">03</div><h2>Make an informed decision</h2><p>Use reliable, evidence-backed information to decide what is right for you.</p></article>
-      </section>
-      <footer><Link className="brand" href="/">everguide<span>.</span></Link><p>Clear information. Considered choices.</p><small>Everguide · Development preview</small></footer>
-    </main>
-  );
+  return <main className="public-home">
+    <header className="home-nav"><Link className="home-brand" href="/"><Mark/><span>everguide<span className="brand-dot">.</span></span></Link><nav aria-label="Main navigation"><a href="#how-it-works">How it works</a><a href="#our-approach">Our approach</a><Link className="nav-search" href="/search">Find local care <span aria-hidden="true">↗</span></Link></nav></header>
+    <section className="home-hero"><div className="home-hero-inner"><div className="hero-copy"><p className="home-kicker"><span/> A LITTLE CLARITY, WHEN IT MATTERS</p><h1>Finding the right care, <em>one step at a time.</em></h1><p className="hero-description">When you’re making difficult decisions, clear information can make all the difference. Explore funeral directors near you, in your own time.</p><form className="home-search" action="/search" method="get"><div className="search-field"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 4 4"/></svg><label className="sr-only" htmlFor="location">Town, city or postcode</label><input id="location" name="location" placeholder="Enter a town, city or postcode" required minLength={2}/></div><button type="submit">Find funeral directors <span aria-hidden="true">→</span></button></form><p className="search-reassurance"><span aria-hidden="true">✳</span> Search at your own pace. No account needed.</p></div>
+    <div className="hero-art" aria-hidden="true"><div className="art-glow"/><div className="art-orbit orbit-one"/><div className="art-orbit orbit-two"/><svg className="botanical" viewBox="0 0 380 420" fill="none"><path d="M189 389c-4-88-5-181 3-307M191 266c-29-20-50-49-62-82M191 240c30-22 50-50 61-82M190 316c-28-16-57-44-70-71M191 191c-20-16-38-43-44-65M193 298c34-21 60-48 73-80" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/><path d="M130 184c-32-5-49-23-52-50 31 3 48 20 52 50ZM147 126c-26-12-38-33-35-59 27 10 39 29 35 59ZM252 158c7-31 27-48 57-48-6 30-25 47-57 48ZM120 245c-31 0-51-14-60-41 31-2 51 12 60 41ZM267 218c9-29 30-44 58-42-8 28-28 42-58 42ZM192 103c-18-22-19-46-2-70 20 22 21 46 2 70Z" fill="currentColor" fillOpacity=".18" stroke="currentColor" strokeWidth="1.5"/><circle cx="93" cy="85" r="3" fill="currentColor" opacity=".45"/><circle cx="282" cy="70" r="4" fill="currentColor" opacity=".35"/><circle cx="316" cy="258" r="2" fill="currentColor" opacity=".5"/></svg></div></div></section>
+    <section className="home-intro" id="how-it-works"><div className="intro-heading"><div><p className="home-kicker"><span/> HERE FOR THE NEXT STEP</p><h2>Support for the choices <em>that matter.</em></h2></div><p>Whether you’re planning ahead or need help now, start with the information you need and take things at your own pace.</p></div><div className="home-cards"><article><span className="home-card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.5"/></svg></span><span className="home-card-number">01 / EXPLORE</span><h3>Find local options</h3><p>Search for funeral directors in a town, city or postcode that’s right for you.</p><Link className="home-card-link" href="/search">Search the directory <span aria-hidden="true">→</span></Link></article><article><span className="home-card-icon lilac"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5"/></svg></span><span className="home-card-number">02 / UNDERSTAND</span><h3>Look at the details</h3><p>Explore available provider information and prices where they’re available.</p></article><article><span className="home-card-icon peach"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></svg></span><span className="home-card-number">03 / DECIDE</span><h3>Choose with confidence</h3><p>Take time to consider your options and contact providers directly when you’re ready.</p></article></div></section>
+    <section className="home-approach" id="our-approach"><div className="approach-quote"><span aria-hidden="true">“</span><p>Thoughtful information for life’s <em>important moments.</em></p></div><div><p className="home-kicker"><span/> A GENTLER WAY FORWARD</p><h2>Here to help you feel more informed.</h2><p>There’s no single right way to arrange a funeral. Everguide brings information together so you can explore the options that matter to you and your family.</p><Link href="/search">Explore the directory <span aria-hidden="true">→</span></Link></div></section>
+    <footer className="home-footer"><div><Link className="home-brand" href="/"><Mark/><span>everguide<span className="brand-dot">.</span></span></Link><p>Clear information. Considered choices.</p></div><div className="footer-links"><a href="#how-it-works">How it works</a><Link href="/search">Find local care</Link><Link href="/admin">Administration</Link></div><small>© {new Date().getFullYear()} Everguide</small></footer>
+  </main>;
 }

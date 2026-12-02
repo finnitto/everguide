@@ -1,4 +1,9 @@
 from datetime import datetime, timezone
+import math
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import or_, func
 from sqlalchemy.orm import Session, joinedload
@@ -11,6 +16,8 @@ from app.pricing_enrichment import (
 )
 from app.schemas import ProviderCreate, ProviderUpdate, ProviderOut, BranchInput, BranchOut, ObservationCreate, ObservationDecision
 from app.matching import find_provider_matches, observation_duplicate_key
+from app.candidate_quality import is_valid_uk_postcode
+from app.overture_publication import lookup_postcodes
 
 router = APIRouter(prefix="/api/v1", tags=["directory"])
 ALLOWED_PROVIDER_STATUSES = {"draft", "needs_review", "approved", "published", "suspended", "rejected"}
@@ -281,17 +288,100 @@ def _public_price_rows(db: Session, provider: Provider, branch: Branch) -> list[
     return result
 
 
+def _resolve_search_centre(query: str) -> tuple[dict, str]:
+    """Resolve a postcode or an unambiguous settlement; never guess a town."""
+    value = " ".join(query.strip().split())
+    if is_valid_uk_postcode(value):
+        postcode = value.upper()
+        found = lookup_postcodes([postcode]).get(postcode)
+        if not found:
+            raise HTTPException(503, "The postcode could not be located, or the lookup service is unavailable. Try again or use text search.")
+        return found, postcode
+    url = "https://api.postcodes.io/places?" + urllib.parse.urlencode({"q": value, "limit": 100})
+    request = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "Everguide directory search"})
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            data = json.loads(response.read())
+        rows = data.get("result") if isinstance(data, dict) and data.get("status") == 200 else None
+        if not isinstance(rows, list):
+            raise ValueError("invalid response")
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, TypeError):
+        raise HTTPException(503, "Location lookup is unavailable. Try again or use text search.")
+    settlement_types = {"city", "town", "village", "hamlet", "suburban area"}
+    matches = [r for r in rows if isinstance(r, dict) and str(r.get("name_1") or "").casefold() == value.casefold()
+               and str(r.get("local_type") or "").casefold() in settlement_types and r.get("country") == "England"
+               and r.get("latitude") is not None and r.get("longitude") is not None]
+    if not matches:
+        raise HTTPException(404, "No matching English town or city was found. Try a full postcode or text search.")
+    if len(matches) > 1:
+        raise HTTPException(409, "More than one location has that name. Enter a full postcode to choose the right area.")
+    match = matches[0]
+    return match, ", ".join(filter(None, [match.get("name_1"), match.get("county_unitary")]))
+
+
 @router.get("/directory/search")
-def public_search(q: str = Query(min_length=2), limit: int = Query(50,ge=1,le=100), db: Session = Depends(get_db)):
-    like=f"%{q.strip()}%"
-    rows=(db.query(Branch,Provider).join(Provider).filter(Provider.status=="published",Provider.provider_type=="funeral_director",Branch.status=="published").filter(or_(Provider.trading_name.ilike(like),Branch.branch_name.ilike(like),Branch.town_city.ilike(like),Branch.postcode.ilike(like))).order_by(Branch.town_city,Provider.trading_name).limit(limit).all())
+def public_search(q: str = Query(min_length=2), limit: int = 50,
+                  offset: int = 0, radius_miles: float | None = None,
+                  sort: str = "distance", db: Session = Depends(get_db)):
+    if not 1 <= limit <= 100 or offset < 0 or (radius_miles is not None and not 0 < radius_miles <= 100):
+        raise HTTPException(422, "Invalid search limit, offset or radius")
+    query = db.query(Branch, Provider).join(Provider).filter(
+        Provider.status == "published", Provider.provider_type == "funeral_director", Branch.status == "published")
+    if sort not in {"distance", "name"}:
+        raise HTTPException(400, "Unknown sort order")
+    location = None
+    if radius_miles is not None:
+        found, location_label = _resolve_search_centre(q)
+        try:
+            lat, lon = float(found["latitude"]), float(found["longitude"])
+            if not all(math.isfinite(value) for value in (lat, lon)) or not (49 <= lat <= 61 and -9 <= lon <= 2):
+                raise ValueError("invalid coordinates")
+        except (TypeError, KeyError, ValueError):
+            raise HTTPException(503, "The postcode could not be located, or the lookup service is unavailable. Try again or use text search.")
+        location = {"label": location_label, "source": "postcodes.io / ONS Postcode Directory" if is_valid_uk_postcode(q) else "postcodes.io / OS Open Names", "latitude": lat, "longitude": lon, "radius_miles": radius_miles}
+        lat_delta = radius_miles / 68.5
+        lon_delta = radius_miles / (68.5 * max(.1, math.cos(math.radians(lat))))
+        candidates = query.filter(Branch.latitude.between(lat-lat_delta, lat+lat_delta),
+                                  Branch.longitude.between(lon-lon_delta, lon+lon_delta)).all()
+        ranked = []
+        for branch, provider in candidates:
+            lat2, lon2 = math.radians(branch.latitude), math.radians(branch.longitude)
+            dlat, dlon = lat2-math.radians(lat), lon2-math.radians(lon)
+            a = math.sin(dlat/2)**2 + math.cos(math.radians(lat))*math.cos(lat2)*math.sin(dlon/2)**2
+            distance = 3958.7613 * 2 * math.asin(min(1, math.sqrt(a)))
+            if distance <= radius_miles:
+                ranked.append((branch, provider, distance))
+        ranked.sort(key=(lambda x: (x[1].trading_name.casefold(), x[0].id)) if sort == "name" else (lambda x: (x[2], x[0].id)))
+        total = len(ranked)
+        rows = ranked[offset:offset+limit]
+    else:
+        like = f"%{q.strip()}%"
+        query = query.filter(or_(Provider.trading_name.ilike(like), Branch.branch_name.ilike(like),
+                                 Branch.town_city.ilike(like), Branch.postcode.ilike(like)))
+        total = query.count()
+        rows = [(branch, provider, None) for branch, provider in query.order_by(Branch.town_city, Provider.trading_name, Branch.id).offset(offset).limit(limit).all()]
     items = []
-    for branch, provider in rows:
+    for branch, provider, distance in rows:
         items.append({
             "provider_name": provider.display_name or provider.trading_name,
             "provider_business_name": provider.trading_name,
             "provider_id": provider.id,
             **branch_dict(branch),
+            "distance_miles": round(distance, 2) if distance is not None else None,
             "prices": _public_price_rows(db, provider, branch),
         })
-    return {"items": items, "count": len(items)}
+    return {"items": items, "count": len(items), "total": total, "limit": limit, "offset": offset, "search_location": location}
+
+
+@router.get("/directory/branches/{branch_id}")
+def public_branch(branch_id: int, db: Session = Depends(get_db)):
+    row = (db.query(Branch, Provider).join(Provider)
+           .filter(Branch.id == branch_id, Branch.status == "published",
+                   Provider.status == "published", Provider.provider_type == "funeral_director")
+           .one_or_none())
+    if row is None:
+        raise HTTPException(404, "Published funeral director branch not found")
+    branch, provider = row
+    return {"provider_name": provider.display_name or provider.trading_name,
+            "provider_business_name": provider.trading_name, "provider_id": provider.id,
+            **branch_dict(branch), "prices": _public_price_rows(db, provider, branch)}

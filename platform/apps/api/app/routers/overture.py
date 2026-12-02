@@ -2,13 +2,13 @@ from datetime import datetime, timezone
 from collections import Counter
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, distinct, text
+from sqlalchemy import func, distinct, text, or_, String, cast
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.config import settings
 from app.models import OvertureCandidate, OvertureImportRun, Provider, Branch, AuditEvent
 from app.overture_approval import assess_overture_candidate
-from app.overture_publication import lookup_postcodes, postcode_location_reason
+from app.overture_publication import lookup_postcodes, postcode_location_reason, publication_retry_due
 from app.pricing_enrichment import (
     PRICE_PARSER_VERSION,
     queue_approved_overture_candidates_for_pricing,
@@ -110,7 +110,7 @@ def _publication_decisions(db, candidates, postcodes):
 
 
 @router.post("/publication/runs", status_code=202)
-def start_publication_run(reviewer: str = Depends(require_identity_reviewer), db: Session = Depends(get_db)):
+def start_publication_run(retry_held: bool = True, reviewer: str = Depends(require_identity_reviewer), db: Session = Depends(get_db)):
     if not settings.overture_auto_publish:
         raise HTTPException(409, "Overture automatic publication is disabled.")
     db.execute(text("SELECT pg_advisory_xact_lock(196512032)"))
@@ -121,8 +121,9 @@ def start_publication_run(reviewer: str = Depends(require_identity_reviewer), db
     candidates = db.query(OvertureCandidate).filter(
         OvertureCandidate.outcome.in_(["enrichment_approved", "exception_review"]),
         OvertureCandidate.status == OvertureCandidate.outcome).order_by(OvertureCandidate.id).all()
-    ids = [c.id for c in candidates if c.outcome == "enrichment_approved" or
-           set(filter(None, str((c.assessment or {}).get("reasons") or "").split(";"))) == {"overture_first_party_website_unavailable"}]
+    ids = [c.id for c in candidates if (retry_held or publication_retry_due(c)) and
+           (c.outcome == "enrichment_approved" or
+           set(filter(None, str((c.assessment or {}).get("reasons") or "").split(";"))) == {"overture_first_party_website_unavailable"})]
     if not ids:
         return {"run_id": None, "status": "empty", "candidates_queued": 0}
     run = OvertureImportRun(status="queued", records_received=len(ids), records_processed=0,
@@ -644,8 +645,20 @@ def list_pricing_enrichment_queue(
 
 
 @router.get("/candidates", dependencies=[Depends(require_identity_reviewer)])
-def list_overture_candidates(outcome: str | None = None, limit: int = 100, offset: int = 0, db: Session = Depends(get_db)):
+def list_overture_candidates(outcome: str | None = None, limit: int = 100, offset: int = 0,
+                             queue: str | None = None, q: str | None = None, db: Session = Depends(get_db)):
     query = db.query(OvertureCandidate)
+    if queue not in (None, "review", "publication_held"):
+        raise HTTPException(400, "Unknown candidate queue")
+    publication_held = OvertureCandidate.assessment["publication_gate"]["status"].as_string() == "held"
+    if queue == "publication_held":
+        query = query.filter(publication_held)
+    elif queue == "review":
+        query = query.filter(or_(OvertureCandidate.outcome.in_(["exception_review", "awaiting_enrichment"]), publication_held))
+    if q and q.strip():
+        term = f"%{q.strip()}%"
+        query = query.filter(or_(OvertureCandidate.candidate_name.ilike(term), OvertureCandidate.postcode.ilike(term),
+                                 OvertureCandidate.gers_id.ilike(term), cast(OvertureCandidate.assessment, String).ilike(term)))
     if outcome:
         query = query.filter(OvertureCandidate.outcome == outcome)
     total = query.count()

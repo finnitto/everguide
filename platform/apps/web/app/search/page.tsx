@@ -1,202 +1,32 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import ResultsMap, { hasCoordinates, type MapPlace } from "./ResultsMap";
+import ComparePanel from "./ComparePanel";
 
 const API = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
+type Price = { id:number; service_category:string; service_name:string; option_group_id?:string|null; option_group_name?:string|null; fee_type:string; amount:string; amount_upper?:string|null; currency:string; price_basis:"fixed"|"from"|"range"; includes:string[]; excludes:string[]; source_name:string; source_url:string; source_retrieved_at:string; verification_status:"verified"|"unverified"; verification_label:string; source_format?:string; source_page_number?:number|null };
+type Result = MapPlace & { provider_name:string; address_line_1:string; telephone?:string; website?:string; prices?:Price[]; distance_miles?:number|null };
+function displayPrice(price:Price){const amount=(n:string)=>new Intl.NumberFormat("en-GB",{style:"currency",currency:price.currency}).format(Number(n));return price.price_basis==="from"?`From ${amount(price.amount)}`:price.price_basis==="range"&&price.amount_upper?`${amount(price.amount)}–${amount(price.amount_upper)}`:amount(price.amount);}
+function groupPrices(prices:Price[]){const groups=new Map<string,{label:string;prices:Price[]}>();for(const price of prices){const key=price.option_group_id||`price:${price.id}`;const group=groups.get(key)||{label:price.option_group_name||"Other price information",prices:[]};group.prices.push(price);groups.set(key,group);}return [...groups.entries()].map(([key,group])=>({key,...group}));}
 
-type Price = {
-  id: number;
-  service_category: string;
-  service_name: string;
-  option_group_id?: string | null;
-  option_group_name?: string | null;
-  fee_type: string;
-  amount: string;
-  amount_upper?: string | null;
-  currency: string;
-  price_basis: "fixed" | "from" | "range";
-  includes: string[];
-  excludes: string[];
-  source_name: string;
-  source_url: string;
-  source_retrieved_at: string;
-  verification_status: "verified" | "unverified";
-  verification_label: string;
-  extraction_method: string;
-  parser_version?: string | null;
-  source_format?: string;
-  source_page_number?: number | null;
-};
-
-type Result = {
-  provider_name: string;
-  branch_name: string;
-  address_line_1: string;
-  town_city: string;
-  postcode: string;
-  telephone?: string;
-  website?: string;
-  services: string[];
-  prices?: Price[];
-};
-
-function formatGBP(value: string, currency: string) {
-  return new Intl.NumberFormat("en-GB", { style: "currency", currency }).format(Number(value));
-}
-
-function displayPrice(price: Price) {
-  const lower = formatGBP(price.amount, price.currency);
-  if (price.price_basis === "from") return `From ${lower}`;
-  if (price.price_basis === "range" && price.amount_upper) {
-    return `${lower}–${formatGBP(price.amount_upper, price.currency)}`;
-  }
-  return lower;
-}
-
-function groupPrices(prices: Price[]) {
-  const groups = new Map<string, { label: string; prices: Price[] }>();
-  for (const price of prices) {
-    const key = price.option_group_id || `price:${price.id}`;
-    const label = price.option_group_name || "Other price information";
-    const group = groups.get(key) || { label, prices: [] };
-    group.prices.push(price);
-    groups.set(key, group);
-  }
-  return [...groups.entries()].map(([key, group]) => ({ key, ...group }));
-}
-
-export default function SearchPage() {
-  const [term, setTerm] = useState("");
-  const [results, setResults] = useState<Result[]>([]);
-  const [searched, setSearched] = useState(false);
-  const [error, setError] = useState("");
-
-  async function search(value = term) {
-    setSearched(true);
-    setError("");
-    if (value.trim().length < 2) {
-      setResults([]);
-      return;
-    }
-    try {
-      const response = await fetch(
-        `${API}/api/v1/directory/search?q=${encodeURIComponent(value)}`
-      );
-      if (!response.ok) throw new Error("Search request failed");
-      const data = await response.json();
-      setResults(data.items || []);
-    } catch {
-      setError("Search is temporarily unavailable. Please try again.");
-      setResults([]);
-    }
-  }
-
-  useEffect(() => {
-    const initial = new URLSearchParams(window.location.search).get("location");
-    if (!initial) return;
-
-    setTerm(initial);
-    setSearched(true);
-    void (async () => {
-      setError("");
-      try {
-        const response = await fetch(
-          `${API}/api/v1/directory/search?q=${encodeURIComponent(initial)}`
-        );
-        if (!response.ok) throw new Error("Search request failed");
-        const data = await response.json();
-        setResults(data.items || []);
-      } catch {
-        setError("Search is temporarily unavailable. Please try again.");
-        setResults([]);
-      }
-    })();
-  }, []);
-
-  return (
-    <main>
-      <header className="topbar">
-        <Link className="brand" href="/">everguide<span>.</span></Link>
-        <nav><Link href="/">Home</Link><Link href="/admin">Administration</Link></nav>
-      </header>
-      <section className="results-wrap">
-        <div className="eyebrow">THE EVERGUIDE DIRECTORY</div>
-        <h1>Find funeral directors</h1>
-        <p className="results-intro">Search by provider name, town, city or postcode.</p>
-        <form className="search results-search" onSubmit={(event) => { event.preventDefault(); void search(); }}>
-          <input
-            value={term}
-            onChange={(event) => setTerm(event.target.value)}
-            placeholder="Enter a town, city or postcode"
-            aria-label="Search location"
-          />
-          <button type="submit">Search directory</button>
-        </form>
-        {error && <p className="search-error">{error}</p>}
-        {searched && (
-          <div className="result-heading">
-            <h2>Search results</h2>
-            <span>{results.length} published {results.length === 1 ? "branch" : "branches"}</span>
-          </div>
-        )}
-        {searched && results.length === 0 && !error && (
-          <div className="empty-state public-empty">
-            <strong>No published providers found</strong>
-            <p>Try another town, provider name or postcode. Only approved and published records appear here.</p>
-          </div>
-        )}
-        {results.map((result, index) => (
-          <article className="public-result" key={`${result.provider_name}-${index}`}>
-            <div className="public-provider">
-              <div className="eyebrow">FUNERAL DIRECTOR</div>
-              <h2>{result.branch_name}</h2>
-              <p>{result.provider_name}</p>
-              <span>{result.address_line_1}, {result.town_city}, {result.postcode}</span>
-              {result.telephone && <span>{result.telephone}</span>}
-              {result.website && <a href={result.website} target="_blank" rel="noreferrer">Visit website ↗</a>}
-            </div>
-            {result.prices && result.prices.length > 0 && (
-              <section className="public-prices" aria-label="Published price information">
-                <h3>Price information</h3>
-                {groupPrices(result.prices).map((group) => (
-                  <div className="public-price-group" key={group.key}>
-                    {group.prices[0]?.option_group_id && <h4>{group.label}</h4>}
-                    {group.prices.map((price) => (
-                  <div className="public-price" key={price.id}>
-                    <div className="public-price-main">
-                      <strong>{price.service_name}</strong>
-                      <span className="public-price-amount">{displayPrice(price)}</span>
-                    </div>
-                        <span className="price-detail">
-                          {price.fee_type === "package" ? "Package price" : price.fee_type.replace(/_/g, " ")}
-                        </span>
-                    <span className={`price-verification ${price.verification_status === "verified" ? "price-verified" : "price-unverified"}`}>
-                      {price.verification_label}
-                    </span>
-                    <p className="price-source">
-                      Source: <a href={price.source_url} target="_blank" rel="noreferrer">{price.source_name} {price.source_format === "pdf" ? "price list PDF ↗" : "website ↗"}</a>
-                      {price.source_format === "pdf" && price.source_page_number ? ` · page ${price.source_page_number}` : ""}
-                      {" · "}retrieved {new Date(price.source_retrieved_at).toLocaleDateString("en-GB")}
-                    </p>
-                    {price.includes.length > 0 && <p className="price-detail">Includes: {price.includes.join(", ")}</p>}
-                    {price.excludes.length > 0 && <p className="price-detail">Excludes: {price.excludes.join(", ")}</p>}
-                  </div>
-                    ))}
-                  </div>
-                ))}
-                <p className="price-disclosure">
-                  Automatically extracted prices have not been checked by an Everguide reviewer. They are shown for guidance only;
-                  confirm the latest price, what is included and any additional fees directly with the provider.
-                  Prices labelled verified have been reviewed by Everguide against their cited source. Components are
-                  shown as listed by the provider and are not added to package prices.
-                </p>
-              </section>
-            )}
-          </article>
-        ))}
-      </section>
-      <footer><Link className="brand" href="/">everguide<span>.</span></Link><small>Clear information. Considered choices.</small></footer>
-    </main>
-  );
+export default function SearchPage(){
+ const [term,setTerm]=useState("");const [searchedFor,setSearchedFor]=useState("");const [results,setResults]=useState<Result[]>([]);const [loading,setLoading]=useState(false);const [error,setError]=useState("");const [selected,setSelected]=useState<number|null>(null); const [radius,setRadius]=useState("");const [sort,setSort]=useState("distance");const [offset,setOffset]=useState(0);const [total,setTotal]=useState(0);const [appliedRadius,setAppliedRadius]=useState("");const [appliedSort,setAppliedSort]=useState("distance"); const [locationLabel,setLocationLabel]=useState(""); const [compare,setCompare]=useState<Result[]>([]);
+ const places=useMemo(()=>results.map(r=>({id:r.id,branch_name:r.branch_name,town_city:r.town_city,postcode:r.postcode,latitude:r.latitude,longitude:r.longitude})),[results]);
+ const mapped=places.filter(hasCoordinates).length;
+ const onMapSelect=useCallback((id:number)=>{setSelected(id);document.getElementById(`listing-${id}`)?.scrollIntoView({behavior:"smooth",block:"nearest"});},[]);
+ const search=useCallback(async(value:string,pageOffset=0,radiusValue="",sortValue="distance")=>{const query=value.trim();if(query.length<2){setError("Enter at least two characters to search.");setResults([]);setSearchedFor("");return;}setLoading(true);setError("");setSelected(null);setSearchedFor(query);setResults([]);try{const params=new URLSearchParams({q:query,limit:"20",offset:String(pageOffset),sort:sortValue});if(radiusValue)params.set("radius_miles",radiusValue);const response=await fetch(`${API}/api/v1/directory/search?${params}`);if(!response.ok){const body=await response.json();throw new Error(typeof body.detail==="string"?body.detail:"Search failed");}const data=await response.json();setResults(data.items||[]);setTotal(data.total??data.count??0);setOffset(pageOffset);setAppliedRadius(radiusValue);setAppliedSort(sortValue);setLocationLabel(data.search_location?.label||query);}catch(e){setError(e instanceof Error?e.message:"Search is temporarily unavailable. Please try again.");setResults([]);setTotal(0);}finally{setLoading(false);}},[]);
+ useEffect(()=>{const initial=new URLSearchParams(window.location.search).get("location");if(initial){setTerm(initial);void search(initial);}},[search]);
+ return <main className="directory-page"><header className="directory-nav"><Link className="home-brand" href="/"><span className="public-mark" aria-hidden="true">✳</span><span>everguide<span className="brand-dot">.</span></span></Link><nav aria-label="Main navigation"><Link href="/">Home</Link><Link href="/#how-it-works">How it works</Link><Link className="directory-nav-action" href="/admin">Administration ↗</Link></nav></header>
+ <section className="directory-shell"><div className="directory-heading"><div><p className="directory-eyebrow"><span/> FIND THE RIGHT SUPPORT</p><h1>Find funeral care <em>near you.</em></h1><p>Explore published funeral directors and find the details you need, all in one place.</p></div><div className="directory-heading-icon" aria-hidden="true">✳</div></div>
+ <form className="directory-search" onSubmit={event=>{event.preventDefault();void search(term,0,radius,sort);}}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 4 4"/></svg><label className="sr-only" htmlFor="directory-location">Provider, town, city or postcode</label><input id="directory-location" value={term} onChange={event=>setTerm(event.target.value)} placeholder="Search a town, city, postcode or provider"/><label className="sr-only" htmlFor="search-radius">Search radius</label><select id="search-radius" value={radius} onChange={e=>setRadius(e.target.value)}><option value="">Text match</option><option value="2">Within 2 miles</option><option value="5">Within 5 miles</option><option value="10">Within 10 miles</option><option value="25">Within 25 miles</option></select>{radius&&<><label className="sr-only" htmlFor="search-sort">Sort results</label><select id="search-sort" value={sort} onChange={e=>setSort(e.target.value)}><option value="distance">Nearest first</option><option value="name">Name</option></select></>}<button type="submit" disabled={loading}>{loading?"Searching…":"Search directory"} <span aria-hidden="true">→</span></button></form>
+ {error&&<p className="directory-error" role="alert">{error}</p>}
+ {!searchedFor&&!error&&<div className="directory-welcome"><span>⌕</span><h2>Let’s start with a location</h2><p>Enter a place or provider name above to explore published listings.</p></div>}
+ {searchedFor&&<><div className="directory-results-heading"><div><p className="directory-eyebrow"><span/> DIRECTORY RESULTS</p><h2>Results for <em>{searchedFor}</em></h2><p>{loading?"Searching the directory…":`${total} published ${total===1?"branch":"branches"} found${appliedRadius?` within ${appliedRadius} miles of ${locationLabel}`:" by text match"}`}</p></div><div className="result-tools">{compare.length>0&&<a className="compare-jump" href="#compare">Compare {compare.length} selected ↓</a>}{results.length>0&&<span className="map-count">⌖ {mapped} shown on map</span>}</div></div>
+ {!loading&&results.length===0&&!error&&<div className="directory-welcome"><span>⌕</span><h2>No published listings found</h2><p>Try a different town, provider name or postcode.</p></div>}
+ {results.length>0&&<div className="directory-grid"><div className="directory-list" aria-label="Funeral director listings">{results.map(result=><article id={`listing-${result.id}`} className={`listing-card ${selected===result.id?"is-selected":""}`} key={result.id}><div className="listing-header"><span className="listing-symbol" aria-hidden="true">✳</span><div><p>FUNERAL DIRECTOR</p><h3>{result.branch_name}</h3><small>{result.provider_name}</small></div>{hasCoordinates(result)&&<button className="show-map" type="button" onClick={()=>{setSelected(result.id);document.getElementById("map-panel")?.scrollIntoView({behavior:"smooth",block:"nearest"});}}>⌖ <span>Show on map</span></button>}</div><div className="listing-address"><span aria-hidden="true">⌖</span>{[result.address_line_1,result.town_city,result.postcode].filter(Boolean).join(", ")}{result.distance_miles!=null&&<strong className="listing-distance"> · {result.distance_miles.toFixed(1)} miles</strong>}</div><label className="compare-select"><input type="checkbox" checked={compare.some(item=>item.id===result.id)} disabled={compare.length>=3&&!compare.some(item=>item.id===result.id)} onChange={e=>setCompare(current=>e.target.checked?[...current,result]:current.filter(item=>item.id!==result.id))}/> Compare this provider</label><div className="listing-actions"><Link href={`/provider/${result.id}`}>View profile →</Link>{result.telephone&&<a href={`tel:${result.telephone}`}>☎ {result.telephone}</a>}{result.website&&<a href={result.website} target="_blank" rel="noreferrer">Visit website ↗</a>}</div>{result.prices&&result.prices.length>0&&<details className="listing-prices"><summary>View available price information <span>＋</span></summary>{groupPrices(result.prices).map(group=><div className="price-group" key={group.key}>{group.prices[0]?.option_group_id&&<h4>{group.label}</h4>}{group.prices.map(price=><div className="price-item" key={price.id}><div><strong>{price.service_name}</strong><b>{displayPrice(price)}</b></div><small>{price.fee_type.replace(/_/g," ")} · {price.verification_label}</small><small>Source: <a href={price.source_url} target="_blank" rel="noreferrer">{price.source_name} {price.source_format==="pdf"?"PDF":"website"} ↗</a>{price.source_format==="pdf"&&price.source_page_number?` · page ${price.source_page_number}`:""} · retrieved {new Date(price.source_retrieved_at).toLocaleDateString("en-GB")}</small>{price.includes.length>0&&<small>Includes: {price.includes.join(", ")}</small>}{price.excludes.length>0&&<small>Excludes: {price.excludes.join(", ")}</small>}</div>)}</div>)}<p className="price-disclaimer">Automatically extracted prices are not reviewed. Confirm the latest price, inclusions and fees with the provider. Verified prices have been reviewed against the cited source.</p></details>}</article>)}</div><aside id="map-panel" className="directory-map-panel"><div className="map-heading"><div><strong>Explore the area</strong><small> Select a pin to see the listing</small></div><span>{mapped} locations</span></div>{mapped>0?<ResultsMap places={places} selected={selected} onSelect={onMapSelect}/>:<div className="map-empty">No locations are available to display on the map.</div>}{mapped<results.length&&<p className="map-note">{results.length-mapped} listing(s) have no usable map coordinates and are shown in the list only.</p>}<p className="map-note">{appliedRadius?`Distances are straight-line miles from ${locationLabel}; travel distances may differ.`:"Results match the search text; select a radius to search near a town or postcode."}</p>{appliedRadius&&<p className="map-note">Location lookup: postcodes.io / Ordnance Survey Open Names.</p>}</aside></div>}</>}
+ {compare.length>0&&<ComparePanel items={compare} onRemove={id=>setCompare(current=>current.filter(item=>item.id!==id))}/>}
+ {searchedFor&&total>20&&<div className="directory-pagination"><button type="button" disabled={loading||offset===0} onClick={()=>void search(searchedFor,Math.max(0,offset-20),appliedRadius,appliedSort)}>← Previous</button><span>{offset+1}–{Math.min(offset+20,total)} of {total}</span><button type="button" disabled={loading||offset+20>=total} onClick={()=>void search(searchedFor,offset+20,appliedRadius,appliedSort)}>Next →</button></div>}
+ </section><footer className="directory-footer"><Link href="/">everguide<span>.</span></Link><small>Clear information. Considered choices.</small></footer></main>;
 }

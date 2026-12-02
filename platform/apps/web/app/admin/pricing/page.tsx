@@ -251,7 +251,7 @@ export default function PricingReviewPage() {
 
     if (!token) {
     return (
-      <main className="admin-shell">
+      <main className="admin-shell modern-pricing">
         <header className="admin-header">
           <div>
             <p className="eyebrow">EVERGUIDE ADMIN</p>
@@ -278,7 +278,7 @@ export default function PricingReviewPage() {
   }
 
   return (
-    <main className="admin-shell">
+    <main className="admin-shell modern-pricing">
       <header className="admin-header">
         <div>
           <p className="eyebrow">EVERGUIDE ADMIN · PRICE EVIDENCE</p>
