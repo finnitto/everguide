@@ -1,0 +1,128 @@
+/* Shared family of surfaces and type across the public and administration portals. */
+:root {
+  --eg-ink: #203d31;
+  --eg-muted: #536c5c;
+  --eg-sage: #e6f0e6;
+  --eg-clay: #f6ece6;
+  --eg-lavender: #efedf5;
+  --eg-paper: #fbfaf7;
+  --eg-line: #dce8dd;
+  --eg-shadow: 0 18px 48px rgba(37, 62, 44, .065);
+}
+.journey-nav {
+  position: relative; z-index: 1001; display: flex; align-items: center; justify-content: space-between;
+  min-height: 74px; gap: 20px; padding: 0 clamp(22px, 5vw, 72px);
+  border-bottom: 1px solid rgba(214, 228, 216, .8); background: rgba(252, 253, 250, .91);
+  backdrop-filter: blur(18px);
+}
+.journey-brand { display: inline-flex; align-items: center; gap: 9px; color: #254d3e; font-size: 26px; font-weight: 750; letter-spacing: -1.3px; }
+.journey-brand-mark { display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid #dbece0; border-radius: 11px; background: #e6f1e9; color: #53876b; }
+.journey-brand-mark svg { width: 25px; height: 25px; }
+.journey-nav-links { display: flex; align-items: center; gap: 28px; color: #486956; font-size: 14px; font-weight: 650; }
+.journey-nav-links>a:hover, .journey-nav-links>a[aria-current="page"] { color: #173f30; }
+.journey-nav-links>a[aria-current="page"] { text-decoration: underline; text-underline-offset: 7px; text-decoration-color: #9dbfa7; }
+.journey-nav-links .journey-nav-action { padding: 12px 16px; border-radius: 11px; background: #205542; color: #fff; }
+.journey-nav-links .journey-nav-action:hover { background: #173f30; color: #fff; }
+.journey-mobile-menu { display: none; }
+.journey-nav :focus-visible { outline: 3px solid #6caa8c; outline-offset: 3px; }
+
+/* The home choices echo the guide's three colour-coded stages. */
+.public-home .home-card-icon { background: var(--eg-sage); color: #447758; }
+.public-home .home-card-icon.lilac { background: #f7e9e1; color: #986246; }
+.public-home .home-card-icon.peach { background: #eeebf6; color: #6c5a8c; }
+.public-home .home-cards article { border-radius: 20px; }
+.public-home .home-cards h3 { font-size: 20px; }
+.public-home .home-cards p { max-width: 34ch; }
+.public-home .home-help-band { background: #f2eff7; border-color: #e8e3ef; }
+.public-home .home-help-band strong { color: #4d4266; }
+.public-home .home-help-band p { color: #655e70; }
+.public-home .home-help-band>a { color: #5a4a78; }
+
+/* Directory search and branch profiles. */
+.search-page, .profile-page { background: #f8f8f4; }
+.search-page .directory-shell, .profile-page .directory-shell { padding-top: clamp(32px, 4vw, 56px); }
+.search-page .directory-heading h1, .profile-page .profile-hero h1 { color: var(--eg-ink); font-weight: 720; line-height: 1.1; letter-spacing: -.04em; }
+.search-page .directory-heading h1 em { color: #6b8d73; }
+.search-page .directory-heading>div>p:last-child, .profile-page .profile-hero>p:last-child { color: #4d6857; font-size: 16px; line-height: 1.6; }
+.search-page .directory-heading-icon { background: #e7f2e8; }
+.search-page .directory-search { max-width: 1100px; margin: 26px 0 46px; padding: 8px 8px 8px 18px; border: 1px solid #d9e7da; border-radius: 16px; box-shadow: 0 15px 40px rgba(41, 74, 49, .07); }
+.search-page .directory-search input, .search-page .directory-search select { font-size: 14px; }
+.search-page .directory-search button { min-height: 48px; padding: 13px 20px; border-radius: 11px; font-size: 14px; }
+.search-page .directory-results-heading p:last-child { color: #586f60; font-size: 14px; }
+.search-page .listing-card, .search-page .directory-map-panel, .profile-page .listing-card { border: 1px solid #e2eae1; border-radius: 20px; background: #fff; box-shadow: var(--eg-shadow); }
+.search-page .listing-card { padding: 22px; }
+.search-page .listing-header h3 { font-size: 19px; }
+.search-page .listing-header p { color: #547761; font-size: 11px; }
+.search-page .listing-header small, .search-page .listing-address { color: #546d5c; font-size: 13px; }
+.search-page .listing-symbol { width: 46px; height: 46px; border-radius: 14px; background: #e8f2e9; }
+.search-page .listing-actions a, .profile-page .listing-actions a, .search-page .listing-prices summary { color: #286745; font-size: 13px; }
+.search-page .listing-price-summary { border-color: #efe1d7; background: #fbf4ee; }
+.search-page .listing-price-heading strong { color: #76503d; font-size: 13px; }
+.search-page .listing-price-heading span, .search-page .listing-price-tile span, .search-page .listing-price-tile small, .search-page .listing-price-note { color: #675b50; font-size: 12px; }
+.search-page .listing-price-tile strong { color: #493b30; font-size: 16px; }
+.search-page .show-map { color: #376e4c; font-size: 12px; }
+.search-page .map-heading strong { font-size: 15px; }
+.search-page .map-heading small, .search-page .map-note { color: #587061; font-size: 12px; }
+.search-page .map-heading>span, .search-page .map-count { color: #41684f; font-size: 12px; }
+.search-page .directory-map { border-radius: 14px; }
+.search-page .comparison-panel { border-radius: 20px; border-color: #e5e2eb; background: #fbf9fd; }
+.search-page .compare-bar { border-radius: 17px; }
+.search-page .price-item div, .profile-page .price-item div { font-size: 14px; }
+.search-page .price-item small, .profile-page .price-item small, .search-page .price-disclaimer, .profile-page .price-disclaimer { color: #586e5f; font-size: 12px; }
+.profile-page .profile-hero { padding: clamp(24px,4vw,40px); border: 1px solid #e8e2d9; border-radius: 22px; background: #f5eee6; }
+.profile-page .profile-grid p, .profile-page .profile-grid ul, .profile-page .profile-prices>p { color: #4d6857; font-size: 15px; line-height: 1.65; }
+.profile-page .profile-grid h2, .profile-page .profile-prices h2 { font-size: 20px; }
+.profile-page .profile-back { font-size: 14px; }
+
+/* Administration stays functional and legible, with a quieter glass workspace. */
+.modern-admin, .modern-pricing { background: radial-gradient(ellipse at 90% 0, #e0eee3, transparent 38%), #f2f5f0; }
+.modern-admin.login-shell { display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; padding: 30px 20px; }
+.modern-admin .login-card { width: min(100%, 430px); padding: clamp(26px, 4vw, 40px); }
+.modern-admin .login-card>p:not(.overline) { color: #536e5e; font-size: 15px; }
+.modern-admin .login-card label, .modern-admin .login-card input { font-size: 14px; }
+.modern-admin .login-card>small { color: #5d7566; font-size: 12px; }
+.modern-admin .modern-sidebar { background: linear-gradient(165deg, #1a4135, #132e29); }
+.modern-admin .modern-topbar { background: rgba(255,255,255,.6); }
+.modern-admin .glass-panel, .modern-pricing .admin-card { border: 1px solid rgba(226,235,226,.95); border-radius: 20px; background: rgba(255,255,255,.9); box-shadow: var(--eg-shadow); }
+.modern-admin .dashboard-heading h1, .modern-pricing .admin-header h1 { letter-spacing: -.04em; }
+.modern-admin .dashboard-heading p:not(.overline), .modern-admin .section-heading p:not(.overline), .modern-pricing .admin-header p:not(.eyebrow), .modern-pricing .card-heading p { color: #4f6a59; font-size: 14px; line-height: 1.6; }
+.modern-admin .metric-top, .modern-admin .metric-card small, .modern-admin .pipeline-rows small, .modern-admin .activity-details small, .modern-admin .exception-main small { color: #526e5d; font-size: 13px; }
+.modern-admin .modern-btn, .modern-pricing .primary-button, .modern-pricing .secondary-button { border-radius: 11px; }
+.modern-admin .exception-filters label, .modern-admin .exception-filters input, .modern-admin .exception-filters select { font-size: 14px; }
+.modern-pricing .provider-row { border-color: #e6eee7; }
+.modern-pricing .provider-info span, .modern-pricing .provider-info small, .modern-pricing .review-note p { color: #506c5b; font-size: 13px; line-height: 1.6; }
+
+@media(max-width:700px) {
+  .journey-nav { min-height: 68px; padding: 0 20px; }
+  .journey-brand { font-size: 24px; }
+  .journey-nav-links { gap: 8px; }
+  .journey-nav-links>a:not(.journey-nav-action) { display: none; }
+  .journey-nav-links .journey-nav-action { padding: 11px; font-size: 12px; }
+  .journey-mobile-menu { position: relative; display: block; }
+  .journey-mobile-menu summary { display: flex; align-items: center; gap: 6px; min-height: 42px; padding: 0 11px; border: 1px solid #d2e4d7; border-radius: 10px; background: #fff; color: #285b42; cursor: pointer; list-style: none; font-size: 12px; }
+  .journey-mobile-menu summary::-webkit-details-marker { display: none; }
+  .journey-mobile-menu>div { position: absolute; right: 0; top: calc(100% + 8px); min-width: 215px; padding: 7px; border: 1px solid #d6e6db; border-radius: 12px; background: #fff; box-shadow: 0 14px 36px #173e3225; }
+  .journey-mobile-menu a { display: block; padding: 12px; border-radius: 8px; color: #285b42; font-size: 14px; }
+  .journey-mobile-menu a:hover, .journey-mobile-menu a:focus-visible { background: #eef7ef; }
+  .search-page .directory-search { margin-bottom: 32px; }
+  .search-page .listing-card { padding: 18px; }
+}
+@media(max-width:450px) { .journey-nav-links .journey-nav-action { display: none; } }
+
+/* Waylanta identity and a calmer landing page. */
+.home-brand,.journey-brand{letter-spacing:-.055em;font-weight:750}
+.public-mark,.journey-brand-mark{background:#e1efe5;color:#386f53;border-color:#d1e5d6}
+.public-mark svg,.journey-brand-mark svg{width:25px;height:25px}
+.public-home .home-hero-inner{gap:clamp(32px,6vw,100px)}
+.public-home .hero-description{max-width:29rem;font-size:17px;line-height:1.65}
+.public-home .home-intro{padding-top:40px;padding-bottom:50px}
+.public-home .home-cards article{padding:24px;min-height:195px}
+.public-home .home-card-number{letter-spacing:.08em}
+.public-home .home-cards p{font-size:15px;line-height:1.6}
+.public-home .home-card-link{font-size:14px}
+@media(max-width:700px){.public-home .home-intro{padding-top:30px;padding-bottom:38px}.public-home .home-cards article{min-height:0;padding:20px}}
+
+/* Give the homepage checklist the same comfortable reading width as the guide. */
+.home-checklist{max-width:1440px;margin:0 auto;padding:0 clamp(24px,6vw,90px) 12px}
+.home-checklist .personal-checklist{max-width:930px;margin:0 auto 46px}
+@media(max-width:700px){.home-checklist{padding:0 22px 8px}.home-checklist .personal-checklist{margin-bottom:32px}}

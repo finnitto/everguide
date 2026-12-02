@@ -162,14 +162,14 @@ export default function PricingReviewPage() {
         body: JSON.stringify({
           review_status: decision,
           review_notes: decision === "approved"
-            ? "Reviewed by an Everguide reviewer against the cited provider source."
+            ? "Reviewed by a Waylanta reviewer against the cited provider source."
             : "Rule-extracted price was not verified against the cited provider source.",
         }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || "Could not save price decision.");
       setNotice(decision === "approved"
-        ? `Price #${row.id} marked verified by Everguide.`
+        ? `Price #${row.id} marked verified by Waylanta.`
         : `Price #${row.id} rejected and removed from public display.`);
       await load();
     } catch (err) {
@@ -267,7 +267,7 @@ export default function PricingReviewPage() {
       <main className="admin-shell modern-pricing">
         <header className="admin-header">
           <div>
-            <p className="eyebrow">EVERGUIDE ADMIN</p>
+            <p className="eyebrow">WAYLANTA ADMIN</p>
             <h1>Price verification</h1>
             <p>Sign in with your reviewer bearer token to inspect automatically extracted prices and decide whether each amount is supported by its cited provider source.</p>
           </div>
@@ -294,7 +294,7 @@ export default function PricingReviewPage() {
     <main className="admin-shell modern-pricing">
       <header className="admin-header">
         <div>
-          <p className="eyebrow">EVERGUIDE ADMIN · PRICE EVIDENCE</p>
+          <p className="eyebrow">WAYLANTA ADMIN · PRICE EVIDENCE</p>
           <h1>Verify extracted prices</h1>
           <p>Rule extraction is a research aid, not verification. Open the provider source and confirm the service, amount, price basis and any stated inclusions or exclusions before approving.</p>
         </div>

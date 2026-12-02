@@ -6,10 +6,12 @@ import "leaflet/dist/leaflet.css";
 import "./directory-modern.css";
 import "./home-refinement.css";
 import "./focus-treatment.css";
+import "./portal-refresh.css";
+import "./glass-surface.css";
 
 export const metadata: Metadata = {
-  title: "Everguide | Find funeral care with confidence",
-  description: "A clear, helpful directory of funeral service providers."
+  title: "Waylanta | Support after someone dies",
+  description: "Practical guidance, funeral information and grief support for families after someone dies."
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

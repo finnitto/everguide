@@ -1,11 +1,12 @@
 from datetime import datetime, timezone
 import math
+import re
 import json
 import urllib.error
 import urllib.parse
 import urllib.request
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import or_, func
+from sqlalchemy import case, or_, func
 from sqlalchemy.orm import Session, joinedload
 from app.database import get_db
 from app.identity_review_auth import require_identity_reviewer
@@ -244,7 +245,12 @@ def _public_price_rows(db: Session, provider: Provider, branch: Branch) -> list[
             or_(PricingEvidence.expires_at.is_(None), PricingEvidence.expires_at >= now),
             or_(PricingEvidence.effective_to.is_(None), PricingEvidence.effective_to >= now),
         )
-        .order_by(PricingEvidence.service_category.asc(), PricingEvidence.service_name.asc())
+        .order_by(
+            case((PricingEvidence.fee_type == "package", 0), else_=1),
+            case((PricingEvidence.service_category.in_(("attended_funeral", "unattended_funeral",
+                                                         "unattended_cremation", "unattended_burial")), 0), else_=1),
+            PricingEvidence.service_category.asc(), PricingEvidence.service_name.asc(),
+        )
         .limit(30)
         .all()
     )
@@ -300,6 +306,24 @@ def _resolve_search_centre(query: str) -> tuple[dict, str]:
         if not found:
             raise HTTPException(503, "The postcode could not be located, or the lookup service is unavailable. Try again or use text search.")
         return found, postcode
+    # A postcode district has its own approximate centre; it is not a town name.
+    if re.fullmatch(r"[A-Z]{1,2}[0-9][A-Z0-9]?", value.upper().replace(" ", "")):
+        district = value.upper().replace(" ", "")
+        request = urllib.request.Request("https://api.postcodes.io/outcodes/" + urllib.parse.quote(district), headers={"Accept": "application/json", "User-Agent": "Waylanta directory search"})
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                data = json.loads(response.read())
+            result = data.get("result") if isinstance(data, dict) and data.get("status") == 200 else None
+            if not isinstance(result, dict) or not result.get("latitude") or result.get("longitude") is None:
+                raise ValueError("invalid postcode district")
+            result["location_source"] = "postcodes.io / ONS Postcode Directory"
+            return result, f"{district} postcode district centre (approximate)"
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                raise HTTPException(404, "Postcode district not found. Check it or enter a full postcode.")
+            raise HTTPException(503, "Location lookup is unavailable. Try again or use text search.")
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError, TypeError):
+            raise HTTPException(503, "Location lookup is unavailable. Try again or use text search.")
     url = "https://api.postcodes.io/places?" + urllib.parse.urlencode({"q": value, "limit": 100})
     request = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "Everguide directory search"})
     try:
@@ -314,10 +338,33 @@ def _resolve_search_centre(query: str) -> tuple[dict, str]:
     matches = [r for r in rows if isinstance(r, dict) and str(r.get("name_1") or "").casefold() == value.casefold()
                and str(r.get("local_type") or "").casefold() in settlement_types and r.get("country") == "England"
                and r.get("latitude") is not None and r.get("longitude") is not None]
-    if not matches:
-        raise HTTPException(404, "No matching English town or city was found. Try a full postcode or text search.")
+    # Prefer a unique town or city over a smaller homonymous hamlet or suburb.
+    major = [r for r in matches if str(r.get("local_type") or "").casefold() in {"city", "town"}]
+    if len(major) == 1:
+        matches = major
     if len(matches) > 1:
         raise HTTPException(409, "More than one location has that name. Enter a full postcode to choose the right area.")
+    if not matches:
+        # OS Open Names does not include administrative areas such as Thurrock.
+        # Only accept an exact English administrative boundary, never a nearby settlement.
+        params = urllib.parse.urlencode({"q": f"{value}, England, UK", "format": "jsonv2", "addressdetails": 1, "limit": 10})
+        request = urllib.request.Request("https://nominatim.openstreetmap.org/search?" + params, headers={"Accept": "application/json", "User-Agent": "WaylantaDirectory/1.0"})
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                areas = json.loads(response.read())
+            if not isinstance(areas, list):
+                raise ValueError("invalid response")
+            areas = [r for r in areas if isinstance(r, dict) and str(r.get("name") or "").casefold() == value.casefold()
+                     and r.get("category") == "boundary" and r.get("type") == "administrative"
+                     and (r.get("address") or {}).get("state") == "England" and (r.get("address") or {}).get("country_code") == "gb"]
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError, TypeError):
+            raise HTTPException(503, "Location lookup is unavailable. Try again or use text search.")
+        if len(areas) > 1:
+            raise HTTPException(409, "More than one area has that name. Enter a full postcode to choose the right area.")
+        if not areas:
+            raise HTTPException(404, "Location not found. Try a full postcode or text search.")
+        area = areas[0]
+        return {"latitude": area.get("lat"), "longitude": area.get("lon"), "location_source": "OpenStreetMap / Nominatim"}, f"{value} area centre (approximate)"
     match = matches[0]
     return match, ", ".join(filter(None, [match.get("name_1"), match.get("county_unitary")]))
 
@@ -341,7 +388,7 @@ def public_search(q: str = Query(min_length=2), limit: int = 50,
                 raise ValueError("invalid coordinates")
         except (TypeError, KeyError, ValueError):
             raise HTTPException(503, "The postcode could not be located, or the lookup service is unavailable. Try again or use text search.")
-        location = {"label": location_label, "source": "postcodes.io / ONS Postcode Directory" if is_valid_uk_postcode(q) else "postcodes.io / OS Open Names", "latitude": lat, "longitude": lon, "radius_miles": radius_miles}
+        location = {"label": location_label, "source": found.get("location_source") or ("postcodes.io / ONS Postcode Directory" if is_valid_uk_postcode(q) else "postcodes.io / OS Open Names"), "latitude": lat, "longitude": lon, "radius_miles": radius_miles}
         lat_delta = radius_miles / 68.5
         lon_delta = radius_miles / (68.5 * max(.1, math.cos(math.radians(lat))))
         candidates = query.filter(Branch.latitude.between(lat-lat_delta, lat+lat_delta),

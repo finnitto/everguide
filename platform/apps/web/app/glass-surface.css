@@ -1,0 +1,9 @@
+/* Soft glass surfaces retain contrast and avoid obscuring content. */
+.public-home,.guide-page,.support-page,.search-page,.profile-page{background-color:#f6f8f4;background-image:radial-gradient(ellipse at 8% 12%,rgba(206,229,212,.48),transparent 34%),radial-gradient(ellipse at 92% 38%,rgba(224,234,220,.38),transparent 31%)}
+.journey-nav{background:rgba(250,252,248,.76);border-bottom:1px solid rgba(255,255,255,.8);box-shadow:0 8px 30px rgba(26,65,44,.035);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px)}
+.public-home .home-hero{background:linear-gradient(115deg,rgba(246,250,244,.84),rgba(221,239,224,.74))}
+.public-home .home-cards article,.search-page .listing-card,.search-page .directory-map-panel,.profile-page .listing-card,.modern-admin .glass-panel,.modern-pricing .admin-card{background:rgba(255,255,255,.78);border-color:rgba(255,255,255,.88);box-shadow:0 14px 40px rgba(32,69,46,.075),inset 0 1px rgba(255,255,255,.8);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}
+.search-page .directory-search,.public-home .home-search{background:rgba(255,255,255,.84);border-color:rgba(215,232,217,.95);box-shadow:0 14px 38px rgba(32,69,46,.07);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px)}
+.modern-admin,.modern-pricing{background:radial-gradient(ellipse at 95% 0,rgba(197,225,205,.76),transparent 38%),linear-gradient(145deg,#eff5ef,#f7f8f4)}
+.modern-admin .modern-topbar{background:rgba(250,253,248,.68);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px)}
+@media(forced-colors:active){.journey-nav,.public-home .home-cards article,.search-page .listing-card,.profile-page .listing-card,.modern-admin .glass-panel{backdrop-filter:none}}
