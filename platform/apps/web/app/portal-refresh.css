@@ -126,3 +126,22 @@
 .home-checklist{max-width:1440px;margin:0 auto;padding:0 clamp(24px,6vw,90px) 12px}
 .home-checklist .personal-checklist{max-width:930px;margin:0 auto 46px}
 @media(max-width:700px){.home-checklist{padding:0 22px 8px}.home-checklist .personal-checklist{margin-bottom:32px}}
+
+/* Listing evidence, questions and comparison tools. */
+.listing-trust,.provider-questions{margin:14px 0;padding:13px 15px;border:1px solid #e0ebe0;border-radius:13px;background:rgba(246,250,245,.86);color:#385d47}
+.listing-trust summary,.provider-questions summary{cursor:pointer;font-size:13px;font-weight:700;color:#275b3e}
+.listing-trust p,.provider-questions p,.provider-questions li{font-size:13px;line-height:1.6;color:#4b6655}
+.listing-trust p:last-child,.provider-questions li:last-child{margin-bottom:0}
+.provider-questions ul{padding-left:20px}.provider-questions li+li{margin-top:8px}
+.provider-facts{margin:18px 0 0}.provider-facts>div{display:flex;justify-content:space-between;gap:15px;padding:10px 0;border-top:1px solid #e7eee6;font-size:14px}.provider-facts dt{color:#345743}.provider-facts dd{margin:0;color:#5c7061;font-weight:600;text-align:right}
+.profile-context{margin:18px 0}.profile-context h2{margin-top:0}.comparison-actions{display:flex;align-items:center;justify-content:space-between;gap:15px;margin:18px 0}.comparison-actions button{border:1px solid #adcdb4;border-radius:10px;background:#fff;padding:11px 15px;color:#285b40;font-weight:700;cursor:pointer}.comparison-actions p,.comparison-status{color:#526c5b;font-size:13px;line-height:1.5}.comparison-actions p{max-width:450px}.print-questions{display:none}
+@media(max-width:700px){.comparison-actions{align-items:flex-start;flex-direction:column}.provider-facts>div{align-items:flex-start}.provider-questions li{line-height:1.65}}
+@media print{
+ @page{size:landscape;margin:12mm}
+ .search-page .journey-nav,.search-page .directory-footer,.search-page .directory-shell > :not(.comparison-panel){display:none!important}
+ .search-page,.search-page .directory-shell{background:white!important;padding:0!important;margin:0!important;max-width:none!important}
+ .search-page .comparison-panel{display:block!important;width:100%!important;padding:0!important;border:0!important;box-shadow:none!important;background:white!important}
+ .comparison-actions,.comparison-panel button,.comparison-panel .provider-questions{display:none!important}
+ .comparison-scroll{overflow:visible!important}.comparison-scroll table{width:100%!important;min-width:0!important;table-layout:fixed}.comparison-scroll th,.comparison-scroll td{overflow-wrap:anywhere}
+ .print-questions{display:block;margin-top:20px;font-size:11pt}.print-questions li{margin-bottom:5px}.comparison-panel a{color:#000!important}
+}

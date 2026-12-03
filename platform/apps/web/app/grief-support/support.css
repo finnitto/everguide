@@ -17,3 +17,5 @@
 .support-page .support-hero{background:rgba(236,232,245,.78);border:1px solid rgba(255,255,255,.9);box-shadow:0 18px 45px rgba(66,51,79,.06),inset 0 1px rgba(255,255,255,.8);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}
 .support-page .support-guidance-grid article,.support-page .support-cards article{background:rgba(255,255,255,.78);border-color:rgba(255,255,255,.9);box-shadow:0 14px 38px rgba(32,69,46,.07),inset 0 1px rgba(255,255,255,.8);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}
 .support-page .support-guidance-grid article:target{background:#f1f8f1;border-color:#659c77}
+
+.support-checklist-back{display:inline-block;margin-bottom:20px;color:#376b4b;font-size:14px;font-weight:650;text-decoration:underline;text-underline-offset:4px}

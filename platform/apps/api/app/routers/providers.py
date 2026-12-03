@@ -264,7 +264,7 @@ def _public_price_rows(db: Session, provider: Provider, branch: Branch) -> list[
             verification_label = "Automatically checked · Not reviewed by a person"
         elif row.review_status == "approved":
             verification_status = "verified"
-            verification_label = "Verified by Everguide reviewer"
+            verification_label = "Reviewed against the source"
         elif extraction_method == "deterministic_rules":
             verification_status = "unverified"
             verification_label = "Rule-extracted · Not verified"
@@ -369,6 +369,25 @@ def _resolve_search_centre(query: str) -> tuple[dict, str]:
     return match, ", ".join(filter(None, [match.get("name_1"), match.get("county_unitary")]))
 
 
+def _listing_provenance(db: Session, branch_ids: list[int]) -> dict[int, dict]:
+    """Describe only linked Overture assessments; these are not quality inspections."""
+    if not branch_ids:
+        return {}
+    candidates = (db.query(OvertureCandidate)
+                  .filter(OvertureCandidate.branch_id.in_(branch_ids))
+                  .order_by(OvertureCandidate.last_checked_at.desc().nullslast(), OvertureCandidate.id.desc()).all())
+    result = {}
+    for candidate in candidates:
+        if candidate.branch_id not in result:
+            result[candidate.branch_id] = {
+                "listing_source": "Overture Places",
+                "source_release": candidate.source_release,
+                "candidate_last_checked_at": candidate.last_checked_at,
+                "provider_assessment": "not_independently_assessed",
+            }
+    return result
+
+
 @router.get("/directory/search")
 def public_search(q: str = Query(min_length=2), limit: int = 50,
                   offset: int = 0, radius_miles: float | None = None,
@@ -410,6 +429,7 @@ def public_search(q: str = Query(min_length=2), limit: int = 50,
                                  Branch.town_city.ilike(like), Branch.postcode.ilike(like)))
         total = query.count()
         rows = [(branch, provider, None) for branch, provider in query.order_by(Branch.town_city, Provider.trading_name, Branch.id).offset(offset).limit(limit).all()]
+    provenance = _listing_provenance(db, [branch.id for branch, _provider, _distance in rows])
     items = []
     for branch, provider, distance in rows:
         items.append({
@@ -417,6 +437,7 @@ def public_search(q: str = Query(min_length=2), limit: int = 50,
             "provider_business_name": provider.trading_name,
             "provider_id": provider.id,
             **branch_dict(branch),
+            "listing_provenance": provenance.get(branch.id),
             "distance_miles": round(distance, 2) if distance is not None else None,
             "prices": _public_price_rows(db, provider, branch),
         })
@@ -434,4 +455,5 @@ def public_branch(branch_id: int, db: Session = Depends(get_db)):
     branch, provider = row
     return {"provider_name": provider.display_name or provider.trading_name,
             "provider_business_name": provider.trading_name, "provider_id": provider.id,
-            **branch_dict(branch), "prices": _public_price_rows(db, provider, branch)}
+            **branch_dict(branch), "listing_provenance": _listing_provenance(db, [branch.id]).get(branch.id),
+            "prices": _public_price_rows(db, provider, branch)}

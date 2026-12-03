@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { Metadata } from "next";
 import PublicNav from "../PublicNav";
+import ChecklistReturnLink from "../guide/ChecklistReturnLink";
 import "../guide/guide.css";
 import "./support.css";
 
@@ -10,6 +11,7 @@ export default function GriefSupportPage() {
   return <main className="directory-page support-page">
     <PublicNav current="support" />
     <div className="support-shell">
+      <ChecklistReturnLink className="support-checklist-back">Back to checklist</ChecklistReturnLink>
       <header className="support-hero">
         <p className="directory-eyebrow"><span /> HERE FOR YOU</p>
         <h1>Support for your grief, <em>when you need it.</em></h1>

@@ -123,3 +123,30 @@ def test_authority_search_requires_exact_english_boundary(monkeypatch):
     with pytest.raises(HTTPException) as exc:
         providers._resolve_search_centre("Somewhere else")
     assert exc.value.status_code == 404
+
+
+def test_public_listing_provenance_contains_only_linked_overture_assessment():
+    from datetime import datetime, timezone
+    from app.models import OvertureCandidate
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine)()
+    provider = Provider(trading_name="Example", provider_type="funeral_director", status="published")
+    branch = Branch(branch_name="Example", address_line_1="1 High Street", town_city="Grays", postcode="RM17 5LS", status="published", services=[])
+    provider.branches = [branch]
+    db.add(provider)
+    db.flush()
+    db.add(OvertureCandidate(gers_id="example", candidate_name="Example", branch_id=branch.id,
+                             provider_id=provider.id, source_release="2026-10-21.0",
+                             last_checked_at=datetime(2026, 11, 1, tzinfo=timezone.utc),
+                             raw_data={"private_internal_value": "must not be exposed"}))
+    db.commit()
+    details = providers._listing_provenance(db, [branch.id])[branch.id]
+    assert details["listing_source"] == "Overture Places"
+    assert details["source_release"] == "2026-10-21.0"
+    assert details["candidate_last_checked_at"].date().isoformat() == "2026-11-01"
+    assert details["provider_assessment"] == "not_independently_assessed"
+    assert "private_internal_value" not in str(details)
+    assert providers._listing_provenance(db, [branch.id + 999]) == {}
+    db.close()
+    engine.dispose()

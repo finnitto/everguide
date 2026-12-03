@@ -362,3 +362,12 @@
 .guide-page .guide-stage-link.stage-after{background:rgba(236,232,245,.8)}
 .guide-page .guide-stage-link{border:1px solid rgba(255,255,255,.8);box-shadow:0 12px 32px rgba(32,69,46,.04),inset 0 1px rgba(255,255,255,.75);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
 .guide-page .guide-cards article:target{background:#f1f8f1;border-color:#659c77}
+
+/* Give the guide checklist the full reading width beneath the journey. */
+@media(min-width:901px){.guide-journey-sidebar{grid-row:1}.guide-journey-checklist{grid-column:1 / -1;grid-row:2}}
+.checklist-group{scroll-margin-top:24px}
+
+/* Keep the first-steps destination highlighted over the glass panel styling. */
+.guide-page .guide-journey-sidebar .guide-now:target{background:#edf7ef;border:2px solid #659c77;box-shadow:0 0 0 4px rgba(101,156,119,.18),0 12px 32px rgba(31,75,44,.09)}
+.guide-page .guide-journey-sidebar .guide-situations details:target{border:2px solid #659c77;background:#edf7ef;box-shadow:0 0 0 4px rgba(101,156,119,.18)}
+@media(forced-colors:active){.guide-page .guide-journey-sidebar .guide-now:target,.guide-page .guide-journey-sidebar .guide-situations details:target{outline:3px solid Highlight;outline-offset:3px}}

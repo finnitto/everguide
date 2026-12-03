@@ -31,7 +31,7 @@ export default function ListingPriceSummary({ prices = [] }: { prices?: Price[] 
   })).filter(service => service.rows.length > 0);
 
   return <section className="listing-price-summary" aria-label="Standard funeral prices">
-    <div className="listing-price-heading"><strong>Standard prices</strong><span>As listed by the provider</span></div>
+    <div className="listing-price-heading"><strong>Available package prices</strong><span>From published sources</span></div>
     {available.length ? <div className="listing-price-grid">
       {available.map(service => <div className="listing-price-tile" key={service.category}>
         <span>{service.label}</span>
@@ -40,6 +40,6 @@ export default function ListingPriceSummary({ prices = [] }: { prices?: Price[] 
           : <><strong>Multiple prices</strong><small>See price details below</small></>}
       </div>)}
     </div> : <p className="listing-price-unavailable">Standard package prices are not available for this listing.</p>}
-    <p className="listing-price-note">Prices and inclusions vary. Confirm the current cost and any additional fees with the provider.</p>
+    <p className="listing-price-note">These may not cover the same services or third-party fees. Check inclusions and current costs with the provider.</p>
   </section>;
 }
