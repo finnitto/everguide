@@ -12,6 +12,7 @@ from app.routers.discovery import router as discovery_router
 from app.routers.website_discovery import router as website_discovery_router
 from app.routers.evidence import router as evidence_router
 from app.routers.enrichment import router as enrichment_router
+from app.routers.provider_access import router as provider_access_router
 
 app = FastAPI(title=settings.app_name, version=settings.app_version, description="Everguide directory and provider management API")
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
@@ -24,6 +25,7 @@ app.include_router(discovery_router)
 app.include_router(website_discovery_router)
 app.include_router(evidence_router)
 app.include_router(enrichment_router)
+app.include_router(provider_access_router)
 
 @app.get("/health", tags=["health"])
 def health(): return {"status":"ok","service":"everguide-api","version":settings.app_version}

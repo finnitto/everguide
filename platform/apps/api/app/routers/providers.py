@@ -370,7 +370,7 @@ def _resolve_search_centre(query: str) -> tuple[dict, str]:
 
 
 def _listing_provenance(db: Session, branch_ids: list[int]) -> dict[int, dict]:
-    """Describe only linked Overture assessments; these are not quality inspections."""
+    """Describe the linked listing source; this is not a quality inspection."""
     if not branch_ids:
         return {}
     candidates = (db.query(OvertureCandidate)
@@ -385,6 +385,12 @@ def _listing_provenance(db: Session, branch_ids: list[int]) -> dict[int, dict]:
                 "candidate_last_checked_at": candidate.last_checked_at,
                 "provider_assessment": "not_independently_assessed",
             }
+    registrations = (db.query(SourceObservation).filter(SourceObservation.branch_id.in_(branch_ids),
+                     SourceObservation.source_type == "business_registration", SourceObservation.review_status == "accepted").all())
+    for registration in registrations:
+        if registration.branch_id not in result:
+            result[registration.branch_id] = {"listing_source": "Business registration", "source_release": None,
+                "candidate_last_checked_at": None, "provider_assessment": "not_independently_assessed"}
     return result
 
 

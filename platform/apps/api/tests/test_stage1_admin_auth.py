@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from app.config import settings
 from app.identity_review_auth import require_identity_reviewer
 from app.main import app
+from app.routers.provider_access import current_account, limit_intake
 
 
 def test_active_administrative_mutations_require_reviewer_credentials():
@@ -143,14 +144,39 @@ def _has_reviewer_dependency(dependant):
     return any(_has_reviewer_dependency(child) for child in dependant.dependencies)
 
 
+def _has_dependency(dependant, expected):
+    if getattr(dependant, "call", None) is expected:
+        return True
+    return any(_has_dependency(child, expected) for child in dependant.dependencies)
+
+
 def test_every_internal_api_route_has_reviewer_dependency_except_public_directory_search():
     missing = []
+    public_provider = {
+        ("POST", "/api/v1/provider-access/login"), ("POST", "/api/v1/provider-access/requests"),
+        ("POST", "/api/v1/provider-access/recovery-requests"), ("POST", "/api/v1/provider-access/recover"),
+    }
+    account_routes = {
+        ("GET", "/api/v1/provider-access/my-listings"), ("POST", "/api/v1/provider-access/logout"),
+        ("PATCH", "/api/v1/provider-access/my-listings/{branch_id}/contact"),
+        ("GET", "/api/v1/provider-access/my-listings/{branch_id}/prices"),
+        ("POST", "/api/v1/provider-access/my-listings/{branch_id}/prices"),
+    }
     for route in app.routes:
         path = getattr(route, "path", "")
         dependant = getattr(route, "dependant", None)
         if not dependant or not path.startswith("/api/v1/"):
             continue
         if path in {"/api/v1/directory/search", "/api/v1/directory/branches/{branch_id}"}:
+            continue
+        method_path = (next(iter(route.methods)), path)
+        if method_path in public_provider:
+            if not _has_dependency(dependant, limit_intake):
+                missing.append(f"{method_path}: missing rate limit")
+            continue
+        if method_path in account_routes:
+            if not _has_dependency(dependant, current_account):
+                missing.append(f"{method_path}: missing provider authentication")
             continue
         if not _has_reviewer_dependency(dependant):
             missing.append(path)

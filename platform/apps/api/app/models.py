@@ -43,6 +43,64 @@ class Branch(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc)
     provider: Mapped[Provider] = relationship(back_populates="branches")
 
+
+class ProviderAccessRequest(Base):
+    """Request for access to a listing; a request does not grant ownership."""
+    __tablename__ = "provider_access_requests"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    branch_id: Mapped[int | None] = mapped_column(ForeignKey("branches.id", ondelete="SET NULL"), index=True)
+    account_id: Mapped[int | None] = mapped_column(ForeignKey("business_accounts.id", ondelete="SET NULL"), index=True)
+    service_category: Mapped[str] = mapped_column(String(60), nullable=False)
+    business_name: Mapped[str] = mapped_column(String(240), nullable=False)
+    contact_name: Mapped[str] = mapped_column(String(240), nullable=False)
+    contact_email: Mapped[str] = mapped_column(String(254), nullable=False)
+    contact_telephone: Mapped[str | None] = mapped_column(String(40))
+    business_website: Mapped[str | None] = mapped_column(String(500))
+    business_postcode: Mapped[str | None] = mapped_column(String(12))
+    information: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="pending", index=True)
+    reviewer_id: Mapped[str | None] = mapped_column(String(120))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=now_utc)
+
+
+class BusinessAccount(Base):
+    __tablename__ = "business_accounts"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    email: Mapped[str] = mapped_column(String(254), nullable=False, unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="pending")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=now_utc)
+
+
+class BusinessSession(Base):
+    __tablename__ = "business_sessions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("business_accounts.id", ondelete="CASCADE"), nullable=False, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=now_utc)
+
+
+class BusinessRecovery(Base):
+    __tablename__ = "business_recoveries"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("business_accounts.id", ondelete="CASCADE"), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="pending", index=True)
+    token_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=now_utc)
+
+
+class BusinessListingAccess(Base):
+    __tablename__ = "business_listing_access"
+    __table_args__ = (UniqueConstraint("account_id", "branch_id", name="uq_business_listing_access"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("business_accounts.id", ondelete="CASCADE"), nullable=False, index=True)
+    branch_id: Mapped[int] = mapped_column(ForeignKey("branches.id", ondelete="CASCADE"), nullable=False, index=True)
+    granted_by: Mapped[str] = mapped_column(String(120), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=now_utc)
+
 class SourceObservation(Base):
     __tablename__ = "source_observations"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

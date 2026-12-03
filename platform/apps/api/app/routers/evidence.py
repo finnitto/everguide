@@ -308,6 +308,9 @@ def _decide_evidence(db: Session, model, evidence_id: int, payload: EvidenceDeci
     if not row:
         raise HTTPException(404, "Evidence record not found")
     if (isinstance(row, PricingEvidence) and payload.review_status == "approved"
+            and (row.evidence_payload or {}).get("superseded_by_price_id")):
+        raise HTTPException(409, "This price has been superseded; review its replacement instead.")
+    if (isinstance(row, PricingEvidence) and payload.review_status == "approved"
             and row.review_status == "requires_update"
             and row.reviewed_by == "system:standard-price-auto-approval-v1"):
         raise HTTPException(409, "The source has changed; capture refreshed evidence before approving this price.")
@@ -320,6 +323,20 @@ def _decide_evidence(db: Session, model, evidence_id: int, payload: EvidenceDeci
         if isinstance(row, PricingEvidence):
             evidence_payload = dict(row.evidence_payload or {})
             provenance = evidence_payload.get("provenance") if isinstance(evidence_payload.get("provenance"), dict) else {}
+            replaces_id = evidence_payload.get("replaces_price_id") if provenance.get("extraction_method") == "business_submitted" else None
+            if replaces_id:
+                previous = db.query(PricingEvidence).filter(PricingEvidence.id == replaces_id).with_for_update().first()
+                if (not previous or previous.id == row.id or previous.provider_id != row.provider_id or previous.branch_id != row.branch_id
+                        or previous.service_category != row.service_category or previous.fee_type != row.fee_type
+                        or previous.review_status not in {"pending", "approved", "auto_approved"}):
+                    raise HTTPException(409, "The price being replaced has changed; submit an updated replacement.")
+                previous.review_status = "requires_update"
+                previous.reviewed_by = reviewer
+                previous.reviewed_at = now
+                previous.review_notes = f"Replaced by reviewed price {row.id}."
+                previous.evidence_payload = {**(previous.evidence_payload or {}), "superseded_by_price_id": row.id}
+                db.add(AuditEvent(entity_type="pricing_evidence", entity_id=previous.id, action="superseded",
+                                  actor=reviewer, detail={"replacement_id": row.id}))
             if provenance.get("extraction_method") == "deterministic_rules":
                 permission = db.get(SourcePermission, row.source_permission_id) if row.source_permission_id else None
                 source_host = (urlsplit(row.source_url).hostname or "").lower().removeprefix("www.")
