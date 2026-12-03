@@ -1,3 +1,5 @@
+> **Historical decisions:** Where this file conflicts with the current implementation, use the [technical requirements](TECHNICAL-REQUIREMENTS.md), [handover](DEVELOPMENT-HANDOVER.md) and [workflow diagrams](WORKFLOWS.md). Verified business registration is now a separate source alongside automated Overture intake.
+
 # Architecture decisions – initial baseline
 
 | Area | Decision |

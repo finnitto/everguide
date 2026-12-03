@@ -1,5 +1,11 @@
 # Changelog
 
+## Current consolidated snapshot — 3 December 2026
+
+The consolidated [release notes](docs/RELEASE-NOTES-CONSOLIDATED.md), [technical requirements and milestones](docs/TECHNICAL-REQUIREMENTS.md), and [workflow diagrams](docs/WORKFLOWS.md) cover the Waylanta portal, directory, Overture ingestion/enrichment, automatic price review and verified business registration through commit `cce39a2`. These notes do not declare a new version; `VERSION` remains `2.8.0`.
+
+The 2.8.0 and earlier entries below are historical. In particular, verified business registration is now a separate controlled listing source and older sole-publication-path claims no longer describe all current functionality.
+
 ## 2.8.0 — Overture-first identity provenance and controlled publication
 
 - Establishes Overture Places as the sole initial discovery source and authoritative source for published branch name, street address, locality, postcode and coordinates; GERS ID and Overture release/contributor/licence lineage are retained.

@@ -1,3 +1,11 @@
+# Waylanta platform — current documentation
+
+The maintained application is in this `platform/` directory. **Current baseline (3 December 2026):** [development handover](docs/DEVELOPMENT-HANDOVER.md), [technical and product requirements with milestones](docs/TECHNICAL-REQUIREMENTS.md), [workflow diagrams](docs/WORKFLOWS.md), and [consolidated release notes](docs/RELEASE-NOTES-CONSOLIDATED.md). The portal is branded Waylanta; some repository, API, package and database identifiers still use Everguide.
+
+Overture is the automated funeral-director import source; verified business registration is a separate listing source. Runtime switches must be checked in the target environment. The sections below preserve the older v2.8.0 README and should be treated as historical where they differ from the current documentation.
+
+---
+
 # Everguide v2.8.0
 
 England-only funeral director directory with Overture-first discovery, evidence-led identity verification and controlled publication.
