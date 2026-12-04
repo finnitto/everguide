@@ -29,6 +29,13 @@ celery_app.conf.beat_schedule = {
     },
 } if settings.overture_feed_enabled and settings.overture_scheduled_tasks_enabled else {}
 
+# Active, explicitly started runs must recover even when scheduled imports are off.
+celery_app.conf.beat_schedule["overture-active-run-watchdog"] = {
+    "task": "everguide.overture.recover_stalled_processing_runs",
+    "schedule": crontab(minute="*/10"),
+    "options": {"expires": 9 * 60},
+}
+
 if settings.overture_auto_publish:
     celery_app.conf.beat_schedule["overture-publication-sweep"] = {
         "task": "everguide.overture.schedule_publication",

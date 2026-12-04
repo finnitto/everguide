@@ -757,6 +757,30 @@ def test_scheduled_import_queues_remaining_batches_and_finishes(monkeypatch):
     db.close(); engine.dispose()
 
 
+def test_watchdog_recovers_stale_claims_without_disturbing_active_runs(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.models import OvertureImportRun
+    engine, factory = _session_factory(); monkeypatch.setattr(overture_tasks, "SessionLocal", factory)
+    dispatched = []; monkeypatch.setattr(overture_tasks.process_overture_candidates, "delay", lambda *a: dispatched.append(a))
+    now = datetime.now(timezone.utc); old = now - timedelta(hours=2)
+    db = factory()
+    stale = OvertureImportRun(status="processing", started_at=old, outcomes={"_meta":{"processing_batches_queued":2}})
+    active = OvertureImportRun(status="processing", started_at=old)
+    db.add_all([stale,active]); db.flush()
+    for run, updated in [(stale,old),(active,now)]:
+        db.add(OvertureCandidate(gers_id=f"watchdog-{run.id}",candidate_name="Example",raw_data={},
+            outcome="awaiting_enrichment",status="processing",last_import_run_id=run.id,updated_at=updated))
+    db.commit(); stale_id,active_id=stale.id,active.id; db.close()
+    result = overture_tasks.recover_stalled_processing_runs.run()
+    assert result["resumed_runs"] == [stale_id]
+    assert dispatched == [(stale_id,20)]
+    db=factory(); assert db.query(OvertureCandidate).filter_by(last_import_run_id=stale_id).one().status=="awaiting_enrichment"
+    assert db.query(OvertureCandidate).filter_by(last_import_run_id=active_id).one().status=="processing"
+    assert db.get(OvertureImportRun,stale_id).outcomes["_meta"]["processing_batches_queued"]==0
+    assert db.query(AuditEvent).filter_by(entity_id=stale_id,action="stalled_processing_run_resumed").count()==1
+    db.close(); engine.dispose()
+
+
 
 def test_duplicate_detection_ignores_same_name_postcode_peer_in_another_service_class():
     engine, factory = _session_factory()

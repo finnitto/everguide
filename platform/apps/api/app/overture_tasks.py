@@ -1594,6 +1594,69 @@ def retry_awaiting_enrichment(self):
         db.close()
 
 
+@celery_app.task(name="everguide.overture.recover_stalled_processing_runs")
+def recover_stalled_processing_runs():
+    """Resume interrupted active runs after their claims and progress go stale."""
+    db = SessionLocal()
+    now = _now()
+    cutoff = now - timedelta(minutes=45)
+    resumed = []
+    try:
+        runs = (db.query(OvertureImportRun).filter(OvertureImportRun.status == "processing")
+                .with_for_update(skip_locked=True).all())
+        for run in runs:
+            meta = dict((run.outcomes or {}).get("_meta") or {})
+            is_retry = meta.get("run_type") == "enrichment_retry"
+            if is_retry:
+                ids = [int(value) for value in (meta.get("candidate_ids") or [])]
+                if not ids:
+                    continue
+                scope = OvertureCandidate.id.in_(ids)
+                eligible_outcomes = ["awaiting_enrichment", "exception_review"]
+            else:
+                scope = OvertureCandidate.last_import_run_id == run.id
+                eligible_outcomes = ["awaiting_enrichment"]
+            candidates = db.query(OvertureCandidate).filter(scope)
+            recent_activity = (db.query(func.max(AuditEvent.created_at)).filter(
+                AuditEvent.entity_type == "overture_import_run", AuditEvent.entity_id == run.id,
+                AuditEvent.action.in_(["processing_batch_completed", "stalled_processing_run_resumed"])).scalar())
+            recent_activity = recent_activity or run.started_at or run.created_at
+            if recent_activity.tzinfo is None:
+                recent_activity = recent_activity.replace(tzinfo=timezone.utc)
+            if recent_activity > cutoff:
+                continue
+            if candidates.filter(OvertureCandidate.status == "processing",
+                                 OvertureCandidate.updated_at >= cutoff).count():
+                continue
+            stale_claims = candidates.filter(OvertureCandidate.status == "processing",
+                OvertureCandidate.outcome.in_(eligible_outcomes), OvertureCandidate.updated_at < cutoff).all()
+            for candidate in stale_claims:
+                candidate.status = candidate.outcome
+                candidate.last_checked_at = None
+                candidate.updated_at = now
+            db.flush()
+            waiting = candidates.filter(OvertureCandidate.outcome.in_(eligible_outcomes),
+                OvertureCandidate.status.in_(eligible_outcomes), OvertureCandidate.last_checked_at.is_(None)).count()
+            if not waiting:
+                continue
+            meta["processing_batches_queued"] = 0
+            run.outcomes = {**(run.outcomes or {}), "_meta": meta}
+            run.error_message = None
+            db.add(AuditEvent(entity_type="overture_import_run", entity_id=run.id,
+                action="stalled_processing_run_resumed", detail={"stale_claims_recovered": len(stale_claims),
+                "unprocessed_candidates": waiting, "reconciled_at": now.isoformat()}))
+            resumed.append(run.id)
+        db.commit()
+        for run_id in resumed:
+            process_overture_candidates.delay(run_id, 20)
+        return {"resumed_runs": resumed}
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
 @celery_app.task(name="everguide.overture.reconcile_stale_import_runs", bind=True)
 def reconcile_stale_overture_import_runs(self):
     """Recover stale batches only when scheduled processing is enabled."""
