@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import re
 from collections import Counter
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException
@@ -19,11 +20,12 @@ from app.overture_tasks import (
     process_overture_candidates, _is_non_first_party_url, _normalised_assessment_row,
     _overture_website_urls,
     _overture_identity_collision_flags, _existing_provider_match,
-    publish_overture_drafts,
+    publish_overture_drafts, _uses_related_classification,
 )
-from app.candidate_quality import OVERTURE_IMPORT_SERVICE_TYPES, classify_service
+from app.candidate_quality import OVERTURE_IMPORT_SERVICE_TYPES, classify_service, normalise_identity_name
 from app.overture_feed import poll_latest_overture_release
 from app.identity_review_auth import require_identity_reviewer
+from app.service_categories import pilot_category_name_supported, OVERTURE_RELATED_TAXONOMIES
 
 router = APIRouter(prefix="/api/v1/overture", tags=["Overture discovery and approval"], dependencies=[Depends(require_identity_reviewer)])
 OVERTURE_ENRICHMENT_BATCH_SIZE = 20
@@ -41,6 +43,21 @@ class EnrichmentApprovalPayload(BaseModel):
 class FailedPriceRetryPayload(BaseModel):
     source_run_id: int = Field(gt=0)
     recheck_no_price_sample: bool = False
+
+
+@router.get("/service-category-summary")
+def service_category_summary(db: Session = Depends(get_db)):
+    """Counts from stored assessments, not a live reclassification or publication count."""
+    groups = {}
+    for assessment, outcome in db.query(OvertureCandidate.assessment, OvertureCandidate.outcome):
+        category = str((assessment if isinstance(assessment, dict) else {}).get("service_class") or "unclassified")
+        group = groups.setdefault(category, {"category": category, "total": 0, "outcomes": {}})
+        group["total"] += 1
+        status = outcome or "unknown"
+        group["outcomes"][status] = group["outcomes"].get(status, 0) + 1
+    return {"items": sorted(groups.values(), key=lambda group: group["category"]),
+            "related_feed_enabled": settings.overture_related_services_enabled,
+            "note": "Counts reflect stored candidate assessments and may differ from live provider or branch publication status."}
 
 
 @router.get("/publication/preview")
@@ -67,6 +84,8 @@ def _publication_decisions(db, candidates, postcodes):
     items = []
     for candidate in candidates:
         raw = dict(candidate.raw_data or {})
+        import_run = db.get(OvertureImportRun, candidate.last_import_run_id) if candidate.last_import_run_id else None
+        related_pilot = bool(import_run and ((import_run.outcomes or {}).get("_meta") or {}).get("ingestion_method") == "thurrock_related_pilot")
         row = _normalised_assessment_row(raw)
         evidence = dict(candidate.first_party_evidence or {})
         scope = str(raw.get("geography_scope") or "thurrock").lower()
@@ -78,9 +97,46 @@ def _publication_decisions(db, candidates, postcodes):
             point_in_england=point if scope == "england" else None,
             point_in_thurrock=point if scope != "england" else None,
             geography_scope=scope, duplicate_conflict=duplicate,
+            include_related=settings.overture_related_services_enabled or related_pilot,
             location_conflict=coordinate_conflict, existing_provider_conflict=existing_conflict,
         )
         reasons = [r for r in assessment.get("reasons", "").split(";") if r]
+        # Apply the same first-party category and identity checks to related
+        # services imported across England as to the original bounded pilot.
+        if related_pilot or assessment.get("service_class") in set(OVERTURE_RELATED_TAXONOMIES.values()):
+            name_key = normalise_identity_name(candidate.candidate_name)
+            postcode_key = "".join(str(candidate.postcode or "").upper().split())
+            structured = evidence.get("related_business_evidence") or []
+            structured_match = any(isinstance(item, dict)
+                and item.get("source") == "schema_org"
+                and assessment.get("service_class") in (item.get("categories") or [])
+                and name_key and normalise_identity_name(item.get("name")) == name_key
+                and postcode_key and "".join(str(item.get("postcode") or "").upper().split()) == postcode_key
+                for item in structured if isinstance(structured, list))
+            if not structured_match and not pilot_category_name_supported(assessment.get("service_class"), candidate.candidate_name):
+                reasons.append("pilot_service_type_needs_review")
+            if candidate.outcome != "enrichment_approved":
+                reasons.append("pilot_requires_enrichment_approval")
+            title = str(evidence.get("page_title") or "")
+            title_key = normalise_identity_name(title)
+            if not structured_match and (not name_key or name_key not in title_key):
+                reasons.append("pilot_website_identity_needs_review")
+            if assessment.get("service_class") == "stationery" and re.search(r"\b(?:equipment|machinery|supplies)\s+(?:supplier|supply|sales)\b", title, re.I):
+                reasons.append("pilot_website_service_conflict")
+            mentioned_outward = re.search(r"\b([A-Z]{1,2}\d{1,2}[A-Z]?)\b", title.upper())
+            if mentioned_outward and not str(candidate.postcode or "").upper().replace(" ", "").startswith(mentioned_outward.group(1)):
+                reasons.append("pilot_website_area_conflict")
+            # Cross-category/place duplicates must be resolved before public
+            # display, including two Overture IDs imported in the same batch.
+            # Sources may omit spaces or vary case in the same UK postcode.
+            # Compare the normalised value so format variations do not bypass
+            # the duplicate hold; never merge or delete either candidate.
+            postcode_normalised = "".join(str(candidate.postcode or "").upper().split())
+            peers = db.query(OvertureCandidate).filter(OvertureCandidate.id != candidate.id,
+                func.upper(func.replace(OvertureCandidate.postcode, " ", "")) == postcode_normalised).all() if postcode_normalised else []
+            identity = normalise_identity_name(candidate.candidate_name)
+            if identity and any(normalise_identity_name(peer.candidate_name) == identity for peer in peers):
+                reasons.append("pilot_possible_duplicate_needs_review")
         website_only_exception = (candidate.outcome == "exception_review" and
             set(filter(None, str((candidate.assessment or {}).get("reasons") or "").split(";"))) == {"overture_first_party_website_unavailable"})
         if (candidate.status != candidate.outcome or
@@ -694,6 +750,7 @@ def approve_overture_candidate_for_enrichment(
         taxonomy_primary=row.get("taxonomy_primary"),
         website="",
         description=row.get("description", ""),
+        include_related=_uses_related_classification(candidate),
     )
     if service_class not in OVERTURE_IMPORT_SERVICE_TYPES:
         raise HTTPException(409, "This Overture record is outside the supported funeral-sector service classes.")

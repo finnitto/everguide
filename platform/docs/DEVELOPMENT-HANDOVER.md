@@ -1,6 +1,6 @@
 # Waylanta development handover
 
-**Snapshot:** 3 December 2026, application commit `cce39a2` on GitHub `main`. The maintained application is in `platform/`; the `release_v2.8.0/` directory is a historical snapshot. The prior 18 November handover is preserved in [history](history/DEVELOPMENT-HANDOVER-2026-11-18.md). Its branch, run counts, switches, publication policy and test results are historical, not current operational facts.
+**Snapshot:** 4 December 2026; GitHub `main` at `17b8daf`, with additional uncommitted changes deployed to the local containers and temporary preview. The maintained application is in `platform/`; the `release_v2.8.0/` directory is a historical snapshot. The prior 18 November handover is preserved in [history](history/DEVELOPMENT-HANDOVER-2026-11-18.md). Its branch, run counts, switches, publication policy and test results are historical, not current operational facts.
 
 ## Start here
 
@@ -17,9 +17,15 @@ Waylanta supports families with practical bereavement guidance, an optional brow
 
 Overture is the sole automated funeral-director import source. Candidate data retains source lineage; Companies House is not used in the current Overture assessment or enrichment path. Candidate assessment, enrichment approval, price evidence and publication are separate decisions. Eligible Overture publication is guarded by configuration; assess the actual environment rather than inferring the switch from the code or an old screenshot.
 
-Verified business registration is an additional, distinct source of listings; it does not require an Overture record. A reviewer checks authority before granting branch-scoped access. For new businesses, verification creates a draft. A separate reviewer action publishes supported England funeral-director drafts after postcode validation. Other categories can register as drafts but are not yet served in the public directory. Provider-entered contact details can update a granted branch; price submissions are reviewed before publication. Business claims and price review do not imply an independent inspection or recommendation.
+Verified business registration is an additional, distinct source of listings; it does not require an Overture record. A reviewer checks authority before granting branch-scoped access. For new businesses, verification creates a draft. A separate reviewer action publishes supported local service drafts after English postcode validation. Online memorial listings use a separate non-geographic verification and publication path. Provider-entered contact details can update a granted branch; price submissions are reviewed before publication. Business claims and price review do not imply an independent inspection or recommendation.
 
 HTML and text-based PDF prices are parsed deterministically; no OpenAI key is required. The narrow automatic price policy, unverified extraction labels, manual review and price freshness are distinct. Source evidence, package scope and third-party-fee caveats matter; not finding a price does not mean none exists. Scanned PDFs are not currently OCR'd.
+
+## Current pilot and quality priorities
+
+A bounded Thurrock related-services import contains 92 candidates, of which three were published, 26 were approved for enrichment but held from publication, and 63 were exceptions as at 4 December. Wider related-service ingestion is disabled. Category and website evidence and duplicate handling need further work before expansion. One of the 62 proposed classification changes has been reconciled; 61 remain for evidence-led assessment. See [pilot notes](RELATED-SERVICES-PILOT.md).
+
+Price evidence contains a large unreviewed population, including components and ambiguous extracts; do not equate row count with complete or accurate price lists. Measure service mapping against source HTML and text PDFs, identify stale and duplicate evidence without losing provenance, and test safe refresh/replacement. Business onboarding needs a controlled test cohort covering competing claims, unlisted registrations, reviewer checks, branch access, updates and recovery; simulated tests are not a substitute for a real-business pilot.
 
 ## Stack, configuration and operations
 
@@ -40,3 +46,13 @@ Never apply historical destructive migration `0013_ch_reset` to a populated data
 ## Open work
 
 The current prioritised proposals and exit criteria are in [Technical requirements](TECHNICAL-REQUIREMENTS.md#proposed-milestones-and-exit-criteria). Immediate priorities are an end-to-end provider pilot and security/accessibility review; reliable account and recovery operations; clearer price replacement and extraction coverage; and category-specific work before offering a wider public local-services directory. Commercial features are proposals, not implemented products.
+
+## Quality and onboarding validation — 4 December 2026
+
+The focused local suite passed 167 tests covering the related-service pilot, website evidence, price extraction and publication guards, provider claims, registration, updates and recovery. This is simulated validation, not a business cohort. The local API and both workers were updated; only two sample price candidates were refreshed. See [price assessment](PRICE-QUALITY-ASSESSMENT-2026-12-04.md), [related-service pilot](RELATED-SERVICES-PILOT.md) and [product requirements](PRODUCT-REQUIREMENTS.md) for remaining holds and milestones. A real provider cohort, wider price sampling and assessment of the remaining 61 classification differences remain outstanding.
+
+## England-wide expansion and price refresh — 4 December 2026
+
+The local runtime was configured for England-wide related-service discovery and a forced scan of the current Overture release was submitted. Discovery currently adds the explicitly mapped florist, printing, catering, musician and AV taxonomies to existing funeral-related searches; it does not yet discover every category in the directory. The original pilot category, website-identity and duplicate publication checks also apply to those related categories nationally. Unresolved classification differences and pilot holds require separate review. Check run status rather than assuming import or publication succeeded.
+
+Tracked price reprocess run 132 queued 4,273 currently eligible linked candidates using deterministic parser v6. This scope excludes candidates without a linked provider and reachable, robots-permitted site, and new candidates discovered after the run was created. Follow progress and outcomes in the admin portal; the run does not promise every candidate will yield a price.

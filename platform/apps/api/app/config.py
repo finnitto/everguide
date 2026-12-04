@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     # Process each completed Overture import independently of publication.
     overture_auto_process: bool = True
     overture_feed_enabled: bool = True
+    overture_related_services_enabled: bool = False
     overture_scheduled_tasks_enabled: bool = False
     overture_feed_daily_hour: int = 4
     overture_feed_daily_minute: int = 30

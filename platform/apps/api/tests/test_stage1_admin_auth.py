@@ -167,7 +167,8 @@ def test_every_internal_api_route_has_reviewer_dependency_except_public_director
         dependant = getattr(route, "dependant", None)
         if not dependant or not path.startswith("/api/v1/"):
             continue
-        if path in {"/api/v1/directory/search", "/api/v1/directory/branches/{branch_id}"}:
+        if path in {"/api/v1/directory/search", "/api/v1/directory/branches/{branch_id}",
+                    "/api/v1/directory/services/categories", "/api/v1/directory/services/online", "/api/v1/directory/services/{branch_id}"}:
             continue
         method_path = (next(iter(route.methods)), path)
         if method_path in public_provider:

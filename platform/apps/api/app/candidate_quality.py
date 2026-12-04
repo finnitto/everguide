@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 from urllib.parse import urlsplit
+from app.service_categories import OVERTURE_RELATED_TAXONOMIES
 
 DIRECTORY_DOMAINS = {
     "funeralguide.co.uk",
@@ -18,7 +19,15 @@ DIRECTORY_DOMAINS = {
     "192.com",
     "thebusinesslisting.co.uk",
     "ashesregister.com",
+    "funeralexperts.com",
+    "sysoon.co.uk",
+    "sysoon.com",
 }
+
+# These exact names identify independently checked comparison/memorial
+# platforms. Do not infer that a funeral director is a directory simply
+# because a third-party URL has been attached to its candidate.
+KNOWN_DIRECTORY_NAMES = {"funeralexperts.com", "sysoon incorporated"}
 
 CATEGORY_TERMS = {
     "directory_or_comparison": (
@@ -63,6 +72,7 @@ OVERTURE_IMPORT_SERVICE_TYPES = {
     "celebrant": "celebrant",
     "cemetery": "cemetery",
     "memorial_or_masonry": "memorial_provider",
+    **{kind: kind for kind in OVERTURE_RELATED_TAXONOMIES.values()},
 }
 
 THURROCK_OUTWARD_CODES = {
@@ -122,6 +132,7 @@ def classify_service(
     taxonomy_primary: object = "",
     website: object = "",
     description: object = "",
+    include_related: bool = False,
 ) -> str:
     """Classify funeral-sector candidates, keeping adjacent services distinct.
 
@@ -150,8 +161,31 @@ def classify_service(
     if basic_raw in pet_taxonomies or taxonomy_raw in pet_taxonomies or pet_name_signal:
         return "pet_service"
 
+    if name_text.strip() in KNOWN_DIRECTORY_NAMES:
+        return "directory_or_comparison"
+
+    # An insurance agency serving funeral directors is not itself evidence of
+    # a funeral-directing business. Avoid a blanket ban on the word insurance:
+    # legitimate directors may also offer funeral plans or insurance.
+    if taxonomy_raw == "insurance_agency" and re.search(r"\binsurance\b", name_text):
+        return "insurance_service"
+
     if domain and any(domain == item or domain.endswith("." + item) for item in DIRECTORY_DOMAINS):
         return "directory_or_comparison"
+
+    if (re.search(r"\bgraveyards?\b", name_text)
+            and not any(term in name_text for term in FUNERAL_TERMS)):
+        return "cemetery"
+
+    # Only exact, pilot-observed primary categories are mapped. A generic
+    # flowers-and-gifts store, a landmark memorial or a name keyword alone
+    # does not establish that the corresponding service is offered.
+    if include_related and taxonomy_raw in OVERTURE_RELATED_TAXONOMIES:
+        # Explicit funeral-director names conflict with an unrelated primary
+        # taxonomy. Neither source signal alone settles a multi-service business.
+        if re.search(r"\b(?:funeral\s+directors?|undertakers?)\b", name_text):
+            return "service_category_conflict"
+        return OVERTURE_RELATED_TAXONOMIES[taxonomy_raw]
 
     # Natural/woodland/green burial locations are burial-ground services, not
     # funeral-director branches, even when Overture supplies funeral taxonomy.

@@ -163,3 +163,45 @@ def test_unknown_or_unscoped_business_status_is_not_treated_as_branch_closure():
     extracted = website_checks._extract_funeral_provider_data(decoded)
     assert extracted is not None
     assert extracted["branch_status"] is None
+
+@pytest.mark.parametrize("robots_status", [404, 410])
+def test_absent_robots_file_has_no_rules_and_is_recorded(monkeypatch, robots_status):
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(None, None, None, None, ("93.184.216.34", 443))])
+    def fake_get(url, limit):
+        if url.endswith("/robots.txt"):
+            return robots_status, {}, b"not found", None
+        return 200, {"Content-Type":"text/html"}, b"<title>Example</title>", None
+    monkeypatch.setattr(website_checks, "_get", fake_get)
+    result = website_checks.verify_candidate("https://example.org/")
+    assert result["status"] == "reachable"
+    assert result["robots_rules"] == "not_found"
+    assert result["robots_http_status"] == robots_status
+
+
+@pytest.mark.parametrize("robots_status", [403, 429, 500])
+def test_robots_denied_or_unavailable_remains_blocked(monkeypatch, robots_status):
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(None, None, None, None, ("93.184.216.34", 443))])
+    monkeypatch.setattr(website_checks, "_get", lambda url, limit: (robots_status, {}, b"", None))
+    with pytest.raises(ValueError, match="robots.txt could not be checked"):
+        website_checks.verify_candidate("https://example.org/")
+
+def test_related_structured_identity_requires_specific_type_and_first_party_url():
+    from app.website_checks import _extract_related_business_data
+    import json
+    def page(data):
+        return '<script type="application/ld+json">' + json.dumps(data) + '</script>'
+    record = {"@type":"Florist", "name":"Petal House", "url":"https://petal.example/", "address":{"postalCode":"RM17 5LS"}}
+    assert _extract_related_business_data(page(record), "https://petal.example/")[0]["categories"] == ["florist"]
+    assert _extract_related_business_data(page({**record, "url":"https://other.example/"}), "https://petal.example/") == []
+    assert _extract_related_business_data(page({**record, "@type":"LocalBusiness"}), "https://petal.example/") == []
+    assert _extract_related_business_data(page({**record, "businessStatus":"ClosedPermanently"}), "https://petal.example/") == []
+
+
+def test_related_generic_schema_requires_specific_service_description():
+    from app.website_checks import _extract_related_business_data
+    import json
+    def page(row): return '<script type="application/ld+json">' + json.dumps(row) + '</script>'
+    row={"@type":"LocalBusiness","name":"Example Print","url":"https://example.org/","address":{"postalCode":"RM17 5LS"},"description":"Funeral stationery and orders of service printing"}
+    assert _extract_related_business_data(page(row),row["url"])[0]["categories"] == ["stationery"]
+    assert _extract_related_business_data(page({**row,"description":"Funeral printing equipment supplier"}),row["url"]) == []
+    assert _extract_related_business_data(page({**row,"description":"Business printing"}),row["url"]) == []

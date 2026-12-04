@@ -69,6 +69,17 @@ def test_queue_marker_is_idempotent_and_preserves_existing_evidence():
     engine.dispose()
 
 
+def test_general_service_is_not_sent_to_funeral_price_parser():
+    engine, factory = _factory(); db = factory()
+    provider = Provider(trading_name="Example florist", provider_type="florist", status="draft")
+    db.add(provider); db.flush()
+    candidate = _candidate("florist-one", provider_id=provider.id)
+    db.add(candidate); db.flush()
+    assert not queue_overture_candidate_for_pricing(db, candidate, trigger="automatic_approval", requested_by="system")
+    assert "pricing_enrichment" not in candidate.first_party_evidence
+    db.close(); engine.dispose()
+
+
 @pytest.mark.parametrize("terminal_status", ["completed", "no_prices_found", "blocked", "failed"])
 def test_force_retry_requeues_terminal_price_enrichment_for_parser_refresh(terminal_status):
     engine, factory = _factory()

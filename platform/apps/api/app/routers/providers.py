@@ -1,28 +1,74 @@
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import math
 import re
 import json
 import urllib.error
 import urllib.parse
 import urllib.request
+from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import case, or_, func
+from pydantic import BaseModel, Field, HttpUrl
+from sqlalchemy import case, or_, func, and_, not_
 from sqlalchemy.orm import Session, joinedload
 from app.database import get_db
 from app.identity_review_auth import require_identity_reviewer
 from app.models import Provider, Branch, SourceObservation, AuditEvent, OvertureCandidate, PricingEvidence, SourcePermission
 from app.pricing_enrichment import (
     queue_overture_candidate_for_pricing,
-    dispatch_queued_price_enrichment,
+    dispatch_queued_price_enrichment, PRICE_PARSER_VERSION, SAFE_PDF_PARSER_VERSIONS,
 )
 from app.schemas import ProviderCreate, ProviderUpdate, ProviderOut, BranchInput, BranchOut, ObservationCreate, ObservationDecision
 from app.matching import find_provider_matches, observation_duplicate_key
-from app.candidate_quality import is_valid_uk_postcode
+from app.candidate_quality import is_valid_uk_postcode, KNOWN_DIRECTORY_NAMES
 from app.overture_publication import lookup_postcodes
+from app.service_categories import SERVICE_CATEGORIES
 
 router = APIRouter(prefix="/api/v1", tags=["directory"])
 ALLOWED_PROVIDER_STATUSES = {"draft", "needs_review", "approved", "published", "suspended", "rejected"}
 ALLOWED_BRANCH_STATUSES = {"draft", "published", "suspended"}
+
+
+class BranchLocationReview(BaseModel):
+    location_type: Literal["physical_branch", "head_office", "service_area", "unknown"]
+    source_url: HttpUrl
+    evidence_excerpt: str = Field(min_length=10, max_length=2000)
+    review_notes: str = Field(min_length=10, max_length=2000)
+
+
+@router.post("/providers/branches/{branch_id}/location-review", status_code=201)
+def review_branch_location(branch_id: int, payload: BranchLocationReview,
+                           reviewer: str = Depends(require_identity_reviewer), db: Session = Depends(get_db)):
+    """Record a reviewer assessment without changing the source or publication state."""
+    branch = db.get(Branch, branch_id)
+    if not branch:
+        raise HTTPException(404, "Branch not found")
+    if len(payload.evidence_excerpt.strip()) < 10 or len(payload.review_notes.strip()) < 10:
+        raise HTTPException(422, "Provide the evidence and a reason for the assessment.")
+    observation = SourceObservation(provider_id=branch.provider_id, branch_id=branch.id,
+        source_type="branch_location_review", source_name="Reviewer-assessed location evidence",
+        source_url=str(payload.source_url), observed_data={"location_type": payload.location_type,
+        "evidence_excerpt": payload.evidence_excerpt.strip()}, review_status="accepted", notes=payload.review_notes.strip())
+    db.add(observation)
+    db.flush()
+    audit(db, "branch", branch.id, "location_type_reviewed", {"location_type": payload.location_type,
+          "observation_id": observation.id}, actor=reviewer)
+    db.commit()
+    return {"branch_id": branch.id, "location_type": payload.location_type, "message": "Location review saved. Publication status is unchanged."}
+
+
+def _branch_location_reviews(db: Session, branch_ids: list[int]) -> dict[int, dict]:
+    if not branch_ids:
+        return {}
+    rows = (db.query(SourceObservation).filter(SourceObservation.branch_id.in_(branch_ids),
+            SourceObservation.source_type == "branch_location_review", SourceObservation.review_status == "accepted")
+            .order_by(SourceObservation.retrieved_at.desc(), SourceObservation.id.desc()).all())
+    valid = {"physical_branch", "head_office", "service_area", "unknown"}
+    result = {}
+    for row in rows:
+        kind = (row.observed_data or {}).get("location_type")
+        if row.branch_id not in result and kind in valid:
+            result[row.branch_id] = {"type": kind, "source_url": row.source_url, "reviewed_at": row.retrieved_at}
+    return result
 
 def audit(db, entity_type, entity_id, action, detail=None, *, actor: str):
     db.add(AuditEvent(entity_type=entity_type, entity_id=entity_id, action=action, detail=detail or {}, actor=actor))
@@ -250,15 +296,57 @@ def _public_price_rows(db: Session, provider: Provider, branch: Branch) -> list[
             case((PricingEvidence.service_category.in_(("attended_funeral", "unattended_funeral",
                                                          "unattended_cremation", "unattended_burial")), 0), else_=1),
             PricingEvidence.service_category.asc(), PricingEvidence.service_name.asc(),
+            PricingEvidence.source_retrieved_at.desc(), PricingEvidence.id.desc(),
         )
-        .limit(30)
+        # Filtering and exact duplicate suppression happen below. Fetch extra
+        # rows so hidden submissions cannot consume the entire display limit.
+        .limit(200)
         .all()
     )
     result = []
+    seen = set()
     for row in rows:
+        if provider.provider_type != "funeral_director" and (row.review_status != "approved" or row.service_category != "additional_product_service"):
+            continue
         payload = dict(row.evidence_payload or {})
         provenance = payload.get("provenance") if isinstance(payload.get("provenance"), dict) else {}
         extraction_method = provenance.get("extraction_method", "manual")
+        # Zero can be a genuine free item, but old extracts also contain
+        # malformed values. Require review before presenting it as free.
+        if row.review_status == "pending" and extraction_method == "deterministic_rules" and row.amount == 0:
+            continue
+        # Earlier HTML parsing treated any "from" in descriptive prose as a
+        # starting-price marker, e.g. "procession from home £2,999".
+        if (row.review_status == "pending" and extraction_method == "deterministic_rules"
+                and provenance.get("source_format") == "html" and row.price_basis == "from"
+                and provenance.get("parser_version") != PRICE_PARSER_VERSION
+                and not re.search(r"\bfrom\s*£\s*[\d,]", row.evidence_excerpt or "", re.I)):
+            continue
+        # Old flattened website excerpts can combine different package prices,
+        # so their amount cannot reliably be associated with the named service.
+        if (row.review_status == "pending" and extraction_method == "deterministic_rules"
+                and provenance.get("source_format") == "html"
+                and provenance.get("parser_version") == "deterministic-price-parser-v1"
+                and len(re.findall(r"£\s*\d[\d,]*(?:\.\d{1,2})?", row.evidence_excerpt or "")) > 1):
+            continue
+        if (row.review_status == "pending" and extraction_method == "deterministic_rules"
+                and re.match(r"^at\s+a\s+glance\b", row.service_name or "", re.I)
+                and len(re.findall(r"\b(?:funeral|cremation|burial)\b", row.service_name or "", re.I)) >= 2):
+            continue
+        # Earlier unreviewed PDF parses can contain truncated amounts or
+        # crossed columns. Keep them for audit/review, but do not show them to
+        # families until refreshed by the corrected parser or reviewed.
+        if (row.review_status == "pending" and extraction_method == "deterministic_rules"
+                and (provenance.get("source_format") == "pdf" or urllib.parse.urlsplit(row.source_url or "").path.lower().endswith(".pdf"))
+                and provenance.get("parser_version") not in SAFE_PDF_PARSER_VERSIONS):
+            continue
+        retrieved = row.source_retrieved_at
+        if retrieved and retrieved.tzinfo is None:
+            retrieved = retrieved.replace(tzinfo=timezone.utc)
+        # Unreviewed extraction should not remain indefinitely visible as a
+        # current price. Reviewed prices retain their separate expiry rules.
+        if row.review_status == "pending" and extraction_method == "deterministic_rules" and (not retrieved or retrieved < now - timedelta(days=180)):
+            continue
         if row.review_status == "auto_approved":
             verification_status = "automatically_checked"
             verification_label = "Automatically checked · Not reviewed by a person"
@@ -271,6 +359,16 @@ def _public_price_rows(db: Session, provider: Provider, branch: Branch) -> list[
         else:
             # Manually captured but unreviewed prices are not shown publicly.
             continue
+        # Collapse only indistinguishable rows from the same page and option;
+        # preserve the underlying evidence and any different source quotation.
+        key = (row.service_category, row.service_name, row.fee_type, str(row.amount),
+               str(row.amount_upper), row.price_basis, row.option_group_name,
+               row.source_url, provenance.get("source_page_number"), row.evidence_excerpt,
+               json.dumps(row.includes or [], sort_keys=True), json.dumps(row.excludes or [], sort_keys=True),
+               verification_status)
+        if key in seen:
+            continue
+        seen.add(key)
         result.append({
             "id": row.id,
             "service_category": row.service_category,
@@ -294,6 +392,8 @@ def _public_price_rows(db: Session, provider: Provider, branch: Branch) -> list[
             "source_format": provenance.get("source_format", "html"),
             "source_page_number": provenance.get("source_page_number"),
         })
+        if len(result) >= 30:
+            break
     return result
 
 
@@ -394,14 +494,40 @@ def _listing_provenance(db: Session, branch_ids: list[int]) -> dict[int, dict]:
     return result
 
 
+def _obvious_non_director_filter():
+    """Hide clearly misclassified names from the funeral-director directory.
+
+    This is a read-side safeguard for already-published records. It does not
+    reclassify or delete the source record and is deliberately narrow.
+    """
+    name = func.lower(Branch.branch_name)
+    explicit_director = or_(name.like("%funeral director%"), name.like("%funeral service%"),
+                            name.like("%funeral care%"), name.like("%funeralcare%"), name.like("%undertaker%"))
+    return not_(or_(and_(name.like("%graveyard%"), not_(explicit_director)),
+                    name == "funeral director insurance", name.in_(sorted(KNOWN_DIRECTORY_NAMES))))
+
+
 @router.get("/directory/search")
 def public_search(q: str = Query(min_length=2), limit: int = 50,
                   offset: int = 0, radius_miles: float | None = None,
-                  sort: str = "distance", db: Session = Depends(get_db)):
+                  sort: str = "distance", category: str = "funeral_director", db: Session = Depends(get_db)):
     if not 1 <= limit <= 100 or offset < 0 or (radius_miles is not None and not 0 < radius_miles <= 100):
         raise HTTPException(422, "Invalid search limit, offset or radius")
+    if category != "funeral_director" and category not in SERVICE_CATEGORIES:
+        raise HTTPException(422, "Unsupported service category")
+    if category == "online_memorial":
+        raise HTTPException(422, "Online memorial services are not searched by location")
     query = db.query(Branch, Provider).join(Provider).filter(
-        Provider.status == "published", Provider.provider_type == "funeral_director", Branch.status == "published")
+        Provider.status == "published", Branch.status == "published")
+    if category == "woodland_burial":
+        name = func.lower(Branch.branch_name)
+        explicit_name = or_(*(name.like(f"%{term}%") for term in ("woodland burial", "woodlands burial", "woodland cemetery", "natural burial", "green burial")))
+        query = query.filter(or_(Provider.provider_type == "woodland_burial",
+                                 and_(Provider.provider_type == "cemetery", explicit_name)))
+    else:
+        query = query.filter(Provider.provider_type == category)
+    if category == "funeral_director":
+        query = query.filter(_obvious_non_director_filter())
     if sort not in {"distance", "name"}:
         raise HTTPException(400, "Unknown sort order")
     location = None
@@ -436,25 +562,58 @@ def public_search(q: str = Query(min_length=2), limit: int = 50,
         total = query.count()
         rows = [(branch, provider, None) for branch, provider in query.order_by(Branch.town_city, Provider.trading_name, Branch.id).offset(offset).limit(limit).all()]
     provenance = _listing_provenance(db, [branch.id for branch, _provider, _distance in rows])
+    location_reviews = _branch_location_reviews(db, [branch.id for branch, _provider, _distance in rows])
     items = []
     for branch, provider, distance in rows:
         items.append({
             "provider_name": provider.display_name or provider.trading_name,
             "provider_business_name": provider.trading_name,
+            "service_category": category,
             "provider_id": provider.id,
             **branch_dict(branch),
             "listing_provenance": provenance.get(branch.id),
+            "location_review": location_reviews.get(branch.id),
             "distance_miles": round(distance, 2) if distance is not None else None,
             "prices": _public_price_rows(db, provider, branch),
         })
     return {"items": items, "count": len(items), "total": total, "limit": limit, "offset": offset, "search_location": location}
 
 
+@router.get("/directory/services/categories")
+def public_service_categories():
+    return {"items": [{"id": key, "label": value, "search_scope": "online" if key == "online_memorial" else "local"} for key, value in SERVICE_CATEGORIES.items()]}
+
+
+@router.get("/directory/services/online")
+def public_online_services(limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0), db: Session = Depends(get_db)):
+    query = (db.query(Branch, Provider).join(Provider).filter(Branch.status == "published", Provider.status == "published",
+             Provider.provider_type == "online_memorial"))
+    total = query.count()
+    rows = query.order_by(Provider.trading_name, Branch.id).offset(offset).limit(limit).all()
+    provenance = _listing_provenance(db, [branch.id for branch, _ in rows])
+    return {"items": [{**branch_dict(branch), "provider_name": provider.display_name or provider.trading_name,
+                      "service_category": "online_memorial", "prices": _public_price_rows(db, provider, branch), "listing_provenance": provenance.get(branch.id)}
+                     for branch, provider in rows], "total": total, "count": len(rows)}
+
+
+@router.get("/directory/services/{branch_id}")
+def public_service(branch_id: int, db: Session = Depends(get_db)):
+    row = (db.query(Branch, Provider).join(Provider).filter(Branch.id == branch_id,
+           Branch.status == "published", Provider.status == "published", Provider.provider_type.in_(SERVICE_CATEGORIES)).one_or_none())
+    if not row:
+        raise HTTPException(404, "Published service not found")
+    branch, provider = row
+    return {**branch_dict(branch), "provider_name": provider.display_name or provider.trading_name,
+            "service_category": provider.provider_type, "category_label": SERVICE_CATEGORIES[provider.provider_type],
+            "listing_provenance": _listing_provenance(db, [branch.id]).get(branch.id),
+            "location_review": _branch_location_reviews(db, [branch.id]).get(branch.id), "prices": _public_price_rows(db, provider, branch)}
+
+
 @router.get("/directory/branches/{branch_id}")
 def public_branch(branch_id: int, db: Session = Depends(get_db)):
     row = (db.query(Branch, Provider).join(Provider)
            .filter(Branch.id == branch_id, Branch.status == "published",
-                   Provider.status == "published", Provider.provider_type == "funeral_director")
+                   Provider.status == "published", Provider.provider_type == "funeral_director", _obvious_non_director_filter())
            .one_or_none())
     if row is None:
         raise HTTPException(404, "Published funeral director branch not found")
@@ -462,4 +621,5 @@ def public_branch(branch_id: int, db: Session = Depends(get_db)):
     return {"provider_name": provider.display_name or provider.trading_name,
             "provider_business_name": provider.trading_name, "provider_id": provider.id,
             **branch_dict(branch), "listing_provenance": _listing_provenance(db, [branch.id]).get(branch.id),
+            "location_review": _branch_location_reviews(db, [branch.id]).get(branch.id),
             "prices": _public_price_rows(db, provider, branch)}

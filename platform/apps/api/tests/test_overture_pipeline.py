@@ -832,3 +832,78 @@ def test_name_postcode_match_without_supporting_signals_remains_conservative_rev
     db.add_all([first, second]); db.flush()
     assert overture_tasks._overture_identity_collision_flags(db, first) == (True, False)
     db.close(); engine.dispose()
+
+def test_related_pilot_publication_is_scoped_and_holds_unconfirmed_type(monkeypatch):
+    from app.models import OvertureImportRun
+    from app.routers import overture
+    engine, factory = _session_factory()
+    monkeypatch.setattr(overture.settings, "overture_related_services_enabled", False)
+    monkeypatch.setattr(overture, "_overture_identity_collision_flags", lambda *args: (False, False))
+    monkeypatch.setattr(overture, "_existing_provider_match", lambda *args, **kwargs: (False, None))
+    db = factory()
+    run = OvertureImportRun(status="completed", outcomes={"_meta": {"ingestion_method":"thurrock_related_pilot"}})
+    provider = Provider(trading_name="Test Florist", provider_type="florist", status="draft")
+    branch = Branch(branch_name="Test Florist", address_line_1="1 High Street", town_city="Tilbury", postcode="RM18 7QX", status="draft")
+    provider.branches = [branch]; db.add_all([run, provider]); db.flush()
+    raw = {**_candidate_row(), "name":"Test Florist", "taxonomy_primary":"florist"}
+    candidate = OvertureCandidate(gers_id="gers-pilot", candidate_name="Test Florist", postcode="RM18 7QX", raw_data=raw,
+        outcome="enrichment_approved", status="enrichment_approved", last_import_run_id=run.id,
+        provider_id=provider.id, branch_id=branch.id, first_party_evidence={"point_in_scope":True, "page_title":"Test Florist"})
+    db.add(candidate); db.commit()
+    postcodes = {"RM18 7QX": {"country":"England", "latitude":1.0, "longitude":1.0}}
+    assert overture._publication_decision(db, candidate, postcodes)["eligible"]
+    duplicate = OvertureCandidate(gers_id="gers-pilot-duplicate",candidate_name="Test Florist",postcode="rm187qx",raw_data=raw,outcome="exception_review",status="exception_review")
+    db.add(duplicate);db.commit()
+    assert "pilot_possible_duplicate_needs_review" in overture._publication_decision(db, candidate, postcodes)["reasons"]
+    db.delete(duplicate);db.commit()
+    candidate.first_party_evidence = {"point_in_scope":True, "page_title":"Unrelated website"}
+    assert "pilot_website_identity_needs_review" in overture._publication_decision(db, candidate, postcodes)["reasons"]
+    candidate.first_party_evidence = {"point_in_scope":True, "page_title":"Test Florist RM14"}
+    assert "pilot_website_area_conflict" in overture._publication_decision(db, candidate, postcodes)["reasons"]
+    candidate.first_party_evidence = {"point_in_scope":True, "page_title":"Test Florist"}
+    candidate.candidate_name = "Unrelated Face Painting"
+    assert "pilot_service_type_needs_review" in overture._publication_decision(db, candidate, postcodes)["reasons"]
+    candidate.candidate_name = "Test Florist"
+    candidate.status = candidate.outcome = "exception_review"
+    assert "pilot_requires_enrichment_approval" in overture._publication_decision(db, candidate, postcodes)["reasons"]
+    db.close(); engine.dispose()
+
+def test_pilot_accepts_only_matching_structured_type_name_and_postcode(monkeypatch):
+    from app.models import OvertureImportRun
+    from app.routers import overture
+    engine, factory = _session_factory()
+    monkeypatch.setattr(overture.settings, "overture_related_services_enabled", False)
+    monkeypatch.setattr(overture, "_overture_identity_collision_flags", lambda *args: (False, False))
+    monkeypatch.setattr(overture, "_existing_provider_match", lambda *args, **kwargs: (False, None))
+    db = factory()
+    run = OvertureImportRun(status="completed", outcomes={"_meta":{"ingestion_method":"thurrock_related_pilot"}})
+    provider = Provider(trading_name="Petal House", provider_type="florist", status="draft")
+    branch = Branch(branch_name="Petal House",address_line_1="1 High Street",town_city="Tilbury",postcode="RM18 7QX",status="draft")
+    provider.branches = [branch]; db.add_all([run,provider]); db.flush()
+    raw = {**_candidate_row(),"name":"Petal House","taxonomy_primary":"florist"}
+    evidence = {"point_in_scope":True,"page_title":"Welcome", "related_business_evidence":[{"source":"schema_org","name":"Petal House","postcode":"RM18 7QX","categories":["florist"]}]}
+    c = OvertureCandidate(gers_id="gers-structured",candidate_name="Petal House",postcode="RM18 7QX",raw_data=raw,outcome="enrichment_approved",status="enrichment_approved",last_import_run_id=run.id,provider_id=provider.id,branch_id=branch.id,first_party_evidence=evidence)
+    db.add(c); db.commit(); pc={"RM18 7QX":{"country":"England","latitude":1.0,"longitude":1.0}}
+    assert overture._publication_decision(db,c,pc)["eligible"]
+    c.first_party_evidence = {**evidence,"related_business_evidence":[{**evidence["related_business_evidence"][0],"postcode":"RM18 8AA"}]}
+    assert "pilot_website_identity_needs_review" in overture._publication_decision(db,c,pc)["reasons"]
+    db.close();engine.dispose()
+
+def test_bounded_related_pilot_can_be_reassessed_with_global_feed_disabled(monkeypatch):
+    from app.models import OvertureImportRun
+    from app.routers.overture import approve_overture_candidate_for_enrichment, EnrichmentApprovalPayload
+    engine,factory=_session_factory();db=factory()
+    monkeypatch.setattr(overture_tasks.settings,"overture_related_services_enabled",False)
+    run=OvertureImportRun(status="completed",outcomes={"_meta":{"ingestion_method":"thurrock_related_pilot"}});db.add(run);db.flush()
+    raw={**_candidate_row(),"name":"Example Florist","taxonomy_primary":"florist","website":"https://example.org"}
+    c=OvertureCandidate(gers_id="pilot-exception",candidate_name="Example Florist",postcode="RM18 7QX",raw_data=raw,outcome="exception_review",status="exception_review",last_import_run_id=run.id)
+    db.add(c);db.commit()
+    assert overture_tasks._uses_related_classification(c)
+    assert overture_tasks._overture_candidate_service_class(c)=="florist"
+    result=approve_overture_candidate_for_enrichment(c.id,EnrichmentApprovalPayload(review_notes="Verified business site"),reviewer="test",db=db)
+    assert result["approval_scope"]=="enrichment_only" and c.outcome=="awaiting_enrichment"
+    ordinary=OvertureCandidate(gers_id="ordinary-florist",candidate_name="Example Florist",postcode="RM18 7QX",raw_data=raw,outcome="exception_review",status="exception_review")
+    db.add(ordinary);db.commit()
+    assert not overture_tasks._uses_related_classification(ordinary)
+    assert overture_tasks._overture_candidate_service_class(ordinary)=="uncertain"
+    db.close();engine.dispose()

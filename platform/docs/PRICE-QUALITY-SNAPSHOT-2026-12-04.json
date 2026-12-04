@@ -1,0 +1,39 @@
+{
+  "evidence_rows": 88461,
+  "providers_with_any_evidence": 1613,
+  "branches_with_any_evidence": 2544,
+  "status_counts": {
+    "pending": 86074,
+    "requires_update": 1347,
+    "rejected": 1000,
+    "approved": 40
+  },
+  "category_counts": {
+    "professional_fee": 1676,
+    "coffin": 4368,
+    "other": 36822,
+    "burial": 2811,
+    "cremation": 8349,
+    "funeral": 7725,
+    "additional_product_service": 6263,
+    "attended_funeral_component": 9960,
+    "required_third_party_fee": 2031,
+    "cremation_fee": 2366,
+    "unattended_burial": 799,
+    "unattended_cremation": 1232,
+    "unattended_funeral_component": 1196,
+    "attended_funeral": 1293,
+    "burial_fee": 1263,
+    "unattended_funeral": 307
+  },
+  "format_counts": {
+    "pdf": 58734,
+    "html": 29727
+  },
+  "stale_unreviewed_over_180_days": 0,
+  "old_unreviewed_pdf_rows_held": 57313,
+  "zero_amount_rows": 741,
+  "unreviewed_zero_rows_held": 732,
+  "strict_identical_unreviewed_extra_rows": 1,
+  "note": "Row counts are not unique services, confirmed prices, or public listing coverage."
+}

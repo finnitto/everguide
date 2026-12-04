@@ -24,6 +24,7 @@ from difflib import SequenceMatcher
 from datetime import datetime, timezone, timedelta
 
 from sqlalchemy import func, text
+from sqlalchemy.orm import object_session
 
 from app.celery_app import celery_app
 from app.config import settings
@@ -517,6 +518,17 @@ def _https_website(value):
     return urllib.parse.urlunsplit(("https", parsed.netloc, parsed.path or "/", parsed.query, ""))
 
 
+def _uses_related_classification(candidate):
+    """Use the opt-in flag or the candidate's audited bounded-pilot run."""
+    if settings.overture_related_services_enabled:
+        return True
+    session = object_session(candidate) if candidate is not None else None
+    if not session or not candidate.last_import_run_id:
+        return False
+    source_run = session.get(OvertureImportRun, candidate.last_import_run_id)
+    return bool(source_run and ((source_run.outcomes or {}).get("_meta") or {}).get("ingestion_method") == "thurrock_related_pilot")
+
+
 def _existing_provider_match(db, row, candidate=None):
     """Return (conflict, safe_parent_provider) without merging or overwriting."""
     name_key = normalise_identity_name(row.get("name"))
@@ -528,6 +540,7 @@ def _existing_provider_match(db, row, candidate=None):
         name=row.get("name"), basic_category=row.get("basic_category"),
         taxonomy_primary=row.get("taxonomy_primary"), website="",
         description=row.get("description", ""),
+        include_related=_uses_related_classification(candidate),
     )
     provider_type = OVERTURE_IMPORT_SERVICE_TYPES.get(service_class)
     providers = db.query(Provider)
@@ -642,6 +655,7 @@ def _overture_candidate_service_class(candidate):
         taxonomy_primary=row.get("taxonomy_primary"),
         website="",
         description=row.get("description", ""),
+        include_related=_uses_related_classification(candidate),
     )
 
 
@@ -1130,6 +1144,7 @@ def process_overture_candidates(self, run_id: int | None = None, limit: int = 20
             classification = assess_overture_candidate(
                 row, point_in_thurrock=None, point_in_england=None,
                 geography_scope=geography_scope, auto_approval_enabled=False,
+                include_related=_uses_related_classification(candidate),
                 minimum_confidence=settings.auto_approval_min_confidence,
             )
             # Publication is performed only by the Overture publication task,
@@ -1190,6 +1205,9 @@ def process_overture_candidates(self, run_id: int | None = None, limit: int = 20
                     "verification_detail": (verification or {}).get("detail"),
                     "robots_allowed": (verification or {}).get("robots_allowed"),
                     "page_title": (verification or {}).get("page_title"),
+                    "robots_http_status": (verification or {}).get("robots_http_status"),
+                    "robots_rules": (verification or {}).get("robots_rules"),
+                    "related_business_evidence": (verification or {}).get("related_business_evidence", []),
                     "content_sha256": (verification or {}).get("content_sha256"),
                     "overture_url_attempts": url_attempts,
                     "extracted_identity_evidence": ({k: extracted.get(k) for k in (
@@ -1214,6 +1232,7 @@ def process_overture_candidates(self, run_id: int | None = None, limit: int = 20
                     row, first_party_evidence=evidence, point_in_thurrock=point if geography_scope != "england" else None,
                     point_in_england=point if geography_scope == "england" else None,
                     geography_scope=geography_scope,
+                    include_related=_uses_related_classification(candidate),
                     duplicate_conflict=duplicate, location_conflict=location_conflict,
                     existing_provider_conflict=existing_conflict,
                     # An unverified but reachable Overture site can support

@@ -9,8 +9,132 @@ from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
 from app.main import app
-from app.models import Branch, PricingEvidence, Provider
+from app.models import Branch, PricingEvidence, Provider, OvertureCandidate
 from app.routers import providers
+from app.candidate_quality import classify_service
+from app.identity_review_auth import require_identity_reviewer
+from app.overture_classification_audit import classification_impact
+
+
+def test_graveyards_and_funeral_director_insurance_are_not_directors():
+    assert classify_service(name="Crossbones Graveyard & Garden of Remembrance", taxonomy_primary="funeral_service") == "cemetery"
+    assert classify_service(name="Funeral Director Insurance", taxonomy_primary="insurance_agency") == "insurance_service"
+    assert classify_service(name="FuneralExperts.com", taxonomy_primary="funeral_service") == "directory_or_comparison"
+    assert classify_service(name="Sysoon Incorporated", taxonomy_primary="funeral_service") == "directory_or_comparison"
+    assert classify_service(name="Smith Funeral Directors", taxonomy_primary="funeral_service") == "funeral_director_candidate"
+    assert classify_service(name="Graveyard View Funeral Directors", taxonomy_primary="funeral_service") == "funeral_director_candidate"
+
+
+def test_obvious_non_directors_are_hidden_before_pagination_and_from_profile():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    with factory() as db:
+        for name in ("Crossbones Graveyard & Garden of Remembrance", "Funeral Director Insurance", "FuneralExperts.com", "Sysoon Incorporated", "Graveyard View Funeral Directors", "Smith Funeral Directors"):
+            provider = Provider(trading_name=name, provider_type="funeral_director", status="published")
+            provider.branches = [Branch(branch_name=name, address_line_1="1 High Street", town_city="London", postcode="EC2V 5AA", status="published")]
+            db.add(provider)
+        db.commit()
+        hidden_id = db.query(Branch).filter(Branch.branch_name.like("Crossbones%")).one().id
+    def override_db():
+        db = factory()
+        try:
+            yield db
+        finally:
+            db.close()
+    app.dependency_overrides[get_db] = override_db
+    try:
+        with TestClient(app) as client:
+            result = client.get("/api/v1/directory/search", params={"q": "London", "limit": 1}).json()
+            assert result["total"] == 2
+            assert result["items"][0]["branch_name"] == "Graveyard View Funeral Directors"
+            assert client.get(f"/api/v1/directory/branches/{hidden_id}").status_code == 404
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        engine.dispose()
+
+
+def test_location_review_requires_reviewer_and_displays_only_recorded_evidence():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    with factory() as db:
+        provider = Provider(trading_name="Example", provider_type="funeral_director", status="published")
+        provider.branches = [Branch(branch_name="Example", address_line_1="1 High Street", town_city="London", postcode="EC2V 5AA", status="published")]
+        db.add(provider); db.commit(); branch_id = provider.branches[0].id
+    def override_db():
+        db = factory()
+        try: yield db
+        finally: db.close()
+    app.dependency_overrides[get_db] = override_db
+    try:
+        with TestClient(app) as client:
+            path = f"/api/v1/providers/branches/{branch_id}/location-review"
+            payload = {"location_type": "head_office", "source_url": "https://example.org/contact", "evidence_excerpt": "Head office at this address", "review_notes": "Official contact page identifies the head office."}
+            assert client.get(f"/api/v1/directory/branches/{branch_id}").json()["location_review"] is None
+            assert client.post(path, json=payload).status_code == 401
+            app.dependency_overrides[require_identity_reviewer] = lambda: "reviewer"
+            assert client.post(path, json=payload).status_code == 201
+            detail = client.get(f"/api/v1/directory/branches/{branch_id}").json()
+            assert detail["status"] == "published" and detail["location_review"]["type"] == "head_office"
+            assert detail["location_review"]["source_url"] == "https://example.org/contact"
+            results = client.get("/api/v1/directory/search", params={"q": "London"}).json()["items"]
+            assert results[0]["location_review"]["type"] == "head_office"
+            assert client.post(path, json={**payload,"location_type":"unknown"}).status_code == 201
+            assert client.get(f"/api/v1/directory/branches/{branch_id}").json()["location_review"]["type"] == "unknown"
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        app.dependency_overrides.pop(require_identity_reviewer, None)
+        engine.dispose()
+
+
+def test_classification_impact_report_does_not_mutate_published_records():
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine)()
+    provider = Provider(trading_name="Example", provider_type="funeral_director", status="published")
+    provider.branches = [Branch(branch_name="Crossbones Graveyard", address_line_1="1 High Street", town_city="London", postcode="EC2V 5AA", status="published")]
+    db.add(provider); db.flush()
+    candidate = OvertureCandidate(gers_id="test-graveyard", candidate_name="Crossbones Graveyard", postcode="EC2V 5AA",
+        outcome="auto_approved_published", status="auto_approved_published", branch_id=provider.branches[0].id,
+        raw_data={"name":"Crossbones Graveyard", "taxonomy_primary":"funeral_service"}, assessment={"service_class":"funeral_director_candidate"})
+    db.add(candidate); db.commit()
+    report = classification_impact(db)
+    assert report["candidate_count"] == report["changed_count"] == report["published_funeral_director_links"] == 1
+    assert report["changes"][0]["current_rule_class"] == "cemetery"
+    assert candidate.outcome == "auto_approved_published" and provider.branches[0].status == "published"
+    db.close(); engine.dispose()
+
+
+def test_related_service_search_is_separate_and_only_includes_published_categories(monkeypatch):
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine); factory = sessionmaker(bind=engine)
+    with factory() as db:
+        for name, kind, status in [("The Garden", "cemetery", "published"), ("Willow Woodland Burial Ground", "cemetery", "published"), ("Woodland Place", "woodland_burial", "published"), ("Flowers", "florist", "published"), ("Draft cemetery", "cemetery", "draft"), ("Funeral care", "funeral_director", "published")]:
+            provider = Provider(trading_name=name, provider_type=kind, status=status)
+            provider.branches = [Branch(branch_name=name, address_line_1="1 High Street", town_city="London", postcode="EC2V 5AA", latitude=51.5, longitude=-.1, status=status)]
+            db.add(provider)
+        db.commit()
+    def override_db():
+        db = factory()
+        try: yield db
+        finally: db.close()
+    app.dependency_overrides[get_db] = override_db
+    monkeypatch.setattr(providers, "_resolve_search_centre", lambda _: ({"latitude": 51.5, "longitude": -.1}, "London"))
+    try:
+        with TestClient(app) as client:
+            params = {"q":"London", "radius_miles":2, "category":"cemetery"}
+            result = client.get("/api/v1/directory/search", params=params).json()
+            assert result["total"] == 2
+            branch_id = next(row["id"] for row in result["items"] if row["branch_name"] == "The Garden")
+            assert client.get(f"/api/v1/directory/services/{branch_id}").json()["category_label"] == "Cemeteries and burial grounds"
+            assert client.get(f"/api/v1/directory/branches/{branch_id}").status_code == 404
+            woodland = client.get("/api/v1/directory/search", params={**params,"category":"woodland_burial"}).json()
+            assert {row["branch_name"] for row in woodland["items"]} == {"Willow Woodland Burial Ground", "Woodland Place"}
+            assert client.get("/api/v1/directory/search", params={**params, "category":"invalid"}).status_code == 422
+            assert client.get("/api/v1/directory/search", params={"q":"London"}).json()["total"] == 1
+    finally:
+        app.dependency_overrides.pop(get_db, None); engine.dispose()
 
 
 def test_postcode_radius_search_orders_and_paginates_published_branches(monkeypatch):

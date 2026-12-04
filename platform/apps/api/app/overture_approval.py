@@ -50,6 +50,7 @@ def assess_overture_candidate(
     existing_provider_conflict: bool = False,
     auto_approval_enabled: bool = True,
     minimum_confidence: float = 0.94,
+    include_related: bool = False,
 ) -> dict:
     """Assess Overture integrity and explicit conflicts without requiring enrichment."""
     evidence = first_party_evidence or {}
@@ -61,7 +62,10 @@ def assess_overture_candidate(
         # Overture website fields are contributor leads, not service classification evidence.
         website="",
         description=row.get("description", ""),
+        include_related=include_related,
     )
+    if service_class == "service_category_conflict":
+        return _result(row, "exception_review", ["conflicting_service_category_evidence"], service_class, [], None)
     if service_class not in OVERTURE_IMPORT_SERVICE_TYPES:
         return _result(row, "excluded", [f"not_funeral_director:{service_class}"], service_class, [], None)
 

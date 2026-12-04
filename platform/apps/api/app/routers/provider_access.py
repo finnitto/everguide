@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from redis import Redis
 from redis.exceptions import RedisError
 from sqlalchemy.orm import Session
@@ -25,9 +25,10 @@ from app.identity_review_auth import require_identity_reviewer
 from app.models import Branch, Provider, ProviderAccessRequest, BusinessAccount, BusinessSession, BusinessListingAccess, BusinessRecovery, AuditEvent, PricingEvidence, SourceObservation
 from app.candidate_quality import is_valid_uk_postcode
 from app.overture_publication import lookup_postcodes
+from app.service_categories import REGISTRATION_TO_DIRECTORY
 
 router = APIRouter(prefix="/api/v1/provider-access", tags=["provider access"])
-SERVICE_CATEGORIES = {"funeral_director", "florist", "caterer", "memorial_mason", "transport", "stationery", "other"}
+SERVICE_CATEGORIES = {"funeral_director", "other", *REGISTRATION_TO_DIRECTORY.keys()}
 bearer = HTTPBearer(auto_error=False)
 
 
@@ -91,6 +92,12 @@ class AccessRequestInput(BaseModel):
     business_postcode: str | None = Field(default=None, max_length=12)
     information: str | None = Field(default=None, max_length=2000)
     password: str | None = Field(default=None, min_length=12, max_length=128)
+
+    @model_validator(mode="after")
+    def online_memorial_needs_website(self):
+        if self.service_category == "online_memorial" and not self.business_website:
+            raise ValueError("Online memorial platforms must provide a website")
+        return self
 
     @field_validator("business_name", "contact_name", "contact_email", "service_category")
     @classmethod
@@ -255,6 +262,10 @@ class NewBusinessDecision(BaseModel):
     verification_notes: str = Field(min_length=20, max_length=2000)
 
 
+class OnlineBusinessDecision(BaseModel):
+    verification_notes: str = Field(min_length=20, max_length=2000)
+
+
 @router.post("/requests/{request_id}/verify")
 def verify_request(request_id: int, payload: AccessDecision, reviewer: str = Depends(require_identity_reviewer), db: Session = Depends(get_db)):
     """Grant one branch only, after a reviewer records how authority was checked."""
@@ -268,6 +279,12 @@ def verify_request(request_id: int, payload: AccessDecision, reviewer: str = Dep
     branch = db.query(Branch).filter(Branch.id == payload.branch_id).with_for_update().first()
     if not branch:
         raise HTTPException(404, "Branch not found")
+    provider = db.get(Provider, branch.provider_id)
+    if not provider or branch.status != "published" or provider.status != "published":
+        raise HTTPException(409, "This listing is no longer public. Review it before granting access.")
+    requested_type = REGISTRATION_TO_DIRECTORY.get(row.service_category, row.service_category)
+    if requested_type != "other" and requested_type != provider.provider_type:
+        raise HTTPException(409, "The requested service category does not match this listing. Review the claim before granting access.")
     if row.branch_id and row.branch_id != branch.id:
         raise HTTPException(409, "The request is for a different listing.")
     if db.query(BusinessListingAccess).filter(BusinessListingAccess.branch_id == branch.id, BusinessListingAccess.account_id != row.account_id).first():
@@ -294,6 +311,8 @@ def verify_new_request(request_id: int, payload: NewBusinessDecision, reviewer: 
         raise HTTPException(404, "Request not found")
     if row.status != "pending" or row.branch_id or not row.account_id:
         raise HTTPException(409, "This request cannot create a new business listing.")
+    if row.service_category == "online_memorial":
+        raise HTTPException(409, "Use the online-service verification workflow for this request.")
     if not is_valid_uk_postcode(payload.postcode.strip()) or len(payload.verification_notes.strip()) < 20:
         raise HTTPException(422, "Provide a valid postcode and describe how authority was checked.")
     account = db.get(BusinessAccount, row.account_id)
@@ -302,7 +321,8 @@ def verify_new_request(request_id: int, payload: NewBusinessDecision, reviewer: 
     postcode = " ".join(payload.postcode.upper().split())
     if db.query(Branch).filter(Branch.postcode == postcode, Branch.branch_name.ilike(row.business_name)).first():
         raise HTTPException(409, "A matching listing already exists. Check for duplicates before continuing.")
-    provider = Provider(trading_name=row.business_name, provider_type=row.service_category, website=row.business_website, status="draft")
+    provider_type = REGISTRATION_TO_DIRECTORY.get(row.service_category, row.service_category)
+    provider = Provider(trading_name=row.business_name, provider_type=provider_type, website=row.business_website, status="draft")
     branch = Branch(branch_name=row.business_name, address_line_1=payload.address_line_1.strip(), town_city=payload.town_city.strip(), postcode=postcode, website=row.business_website, status="draft")
     provider.branches = [branch]
     db.add(provider)
@@ -321,6 +341,33 @@ def verify_new_request(request_id: int, payload: NewBusinessDecision, reviewer: 
     return {"message": "Business account and draft listing created. The listing is not yet public.", "branch_id": branch.id}
 
 
+@router.post("/requests/{request_id}/verify-online")
+def verify_online_request(request_id: int, payload: OnlineBusinessDecision, reviewer: str = Depends(require_identity_reviewer), db: Session = Depends(get_db)):
+    row = db.query(ProviderAccessRequest).filter(ProviderAccessRequest.id == request_id).with_for_update().first()
+    if not row or row.status != "pending" or row.branch_id or not row.account_id or row.service_category != "online_memorial":
+        raise HTTPException(409, "This request cannot create an online memorial listing.")
+    if not row.business_website or len(payload.verification_notes.strip()) < 20:
+        raise HTTPException(422, "A website and verification notes are required.")
+    account = db.get(BusinessAccount, row.account_id)
+    if not account or account.status != "pending":
+        raise HTTPException(409, "The associated account cannot be activated.")
+    if db.query(Provider).filter(Provider.provider_type == "online_memorial", Provider.website == row.business_website).first():
+        raise HTTPException(409, "A listing with this website exists. Check for duplicates.")
+    provider = Provider(trading_name=row.business_name, provider_type="online_memorial", website=row.business_website, status="draft")
+    # Empty legacy address fields mean not applicable. No postcode, location or
+    # map point is invented for a non-geographic service.
+    branch = Branch(branch_name=row.business_name, address_line_1="", town_city="", postcode="", website=row.business_website, status="draft")
+    provider.branches = [branch]; db.add(provider); db.flush()
+    db.add(SourceObservation(provider_id=provider.id, branch_id=branch.id, source_type="business_registration", source_name=row.business_name,
+                             source_url=row.business_website, observed_data={"service_category":"online_memorial", "scope":"online"}, review_status="accepted"))
+    db.add(BusinessListingAccess(account_id=account.id, branch_id=branch.id, granted_by=reviewer))
+    row.branch_id = branch.id; row.status = "verified"; row.reviewer_id = reviewer; row.reviewed_at = datetime.now(timezone.utc); account.status = "active"
+    db.add(AuditEvent(entity_type="provider_access_request", entity_id=row.id, action="verified_online_business", actor=reviewer,
+                      detail={"branch_id":branch.id, "verification_notes":payload.verification_notes.strip(), "source":"business_submission"}))
+    db.commit()
+    return {"message":"Online service account and draft listing created. The listing is not yet public.", "branch_id":branch.id}
+
+
 @router.post("/requests/{request_id}/publish")
 def publish_registered_business(request_id: int, reviewer: str = Depends(require_identity_reviewer), db: Session = Depends(get_db)):
     row = db.query(ProviderAccessRequest).filter(ProviderAccessRequest.id == request_id).with_for_update().first()
@@ -331,8 +378,16 @@ def publish_registered_business(request_id: int, reviewer: str = Depends(require
     source = db.query(SourceObservation).filter(SourceObservation.branch_id == row.branch_id, SourceObservation.source_type == "business_registration", SourceObservation.review_status == "accepted").first()
     if not branch or not provider or not source or branch.status != "draft" or provider.status != "draft":
         raise HTTPException(409, "Only a verified, provider-submitted draft can be published here.")
-    if provider.provider_type != "funeral_director":
+    if provider.provider_type != "funeral_director" and provider.provider_type not in REGISTRATION_TO_DIRECTORY.values():
         raise HTTPException(409, "The public directory does not yet support this service category.")
+    if provider.provider_type == "online_memorial":
+        if not branch.website:
+            raise HTTPException(409, "An online memorial service requires a website.")
+        branch.status = "published"; provider.status = "published"
+        db.add(AuditEvent(entity_type="branch", entity_id=branch.id, action="business_listing_published", actor=reviewer,
+                          detail={"source":"business_registration", "request_id":row.id, "scope":"online"}))
+        db.commit()
+        return {"message":"The verified online service is now public.", "branch_id":branch.id}
     location = lookup_postcodes([branch.postcode]).get(branch.postcode)
     try:
         latitude, longitude = float(location["latitude"]), float(location["longitude"])
@@ -353,7 +408,7 @@ def publish_registered_business(request_id: int, reviewer: str = Depends(require
 def my_listings(account: BusinessAccount = Depends(current_account), db: Session = Depends(get_db)):
     rows = db.query(Branch).join(BusinessListingAccess, BusinessListingAccess.branch_id == Branch.id).filter(BusinessListingAccess.account_id == account.id).all()
     return {"items": [{"id": b.id, "name": b.branch_name, "town": b.town_city, "postcode": b.postcode, "status": b.status,
-                       "telephone": b.telephone, "email": b.email, "website": b.website} for b in rows]}
+                       "telephone": b.telephone, "email": b.email, "website": b.website, "provider_type": b.provider.provider_type} for b in rows]}
 
 
 @router.post("/logout")
@@ -394,6 +449,9 @@ def update_contact(branch_id: int, payload: BranchContactUpdate, account: Busine
     changes = payload.model_dump(exclude_unset=True)
     if not changes:
         raise HTTPException(422, "Provide at least one contact detail.")
+    provider = db.get(Provider, branch.provider_id)
+    if provider and provider.provider_type == "online_memorial" and "website" in changes and not changes["website"]:
+        raise HTTPException(422, "An online memorial platform must have a website.")
     old = {key: getattr(branch, key) for key in changes}
     for key, value in changes.items():
         setattr(branch, key, value)

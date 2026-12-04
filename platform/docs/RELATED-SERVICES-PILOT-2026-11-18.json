@@ -1,0 +1,264 @@
+{
+  "release": "2026-11-18.0",
+  "bbox": [
+    0.2,
+    51.42,
+    0.57,
+    51.59
+  ],
+  "scope": "Bounding-box leads; not an administrative-boundary or quality assessment",
+  "categories": {
+    "florist": {
+      "leads": 207,
+      "named": 207,
+      "valid_uk_postcode": 195,
+      "website_present": 155,
+      "recognised_source_licences": 207,
+      "samples": [
+        {
+          "name": "A Symphony Of Flowers",
+          "taxonomy_primary": "florist",
+          "postcode": "DA1 2NU"
+        },
+        {
+          "name": "Blooming with Love",
+          "taxonomy_primary": "florist",
+          "postcode": "DA1 2RU"
+        },
+        {
+          "name": "Lesser & Pavey Ltd",
+          "taxonomy_primary": "flowers_and_gifts_store",
+          "postcode": "DA1 1JQ"
+        },
+        {
+          "name": "Floral & Hardy",
+          "taxonomy_primary": "gardener",
+          "postcode": "DA1 1NT"
+        },
+        {
+          "name": "Willow-Ivy & Salem Co. ",
+          "taxonomy_primary": "flowers_and_gifts_store",
+          "postcode": "DA1 2LF"
+        }
+      ]
+    },
+    "printing_stationery": {
+      "leads": 326,
+      "named": 326,
+      "valid_uk_postcode": 314,
+      "website_present": 270,
+      "recognised_source_licences": 326,
+      "samples": [
+        {
+          "name": "Diamond Colour Print Limited",
+          "taxonomy_primary": "commercial_printer",
+          "postcode": "DA1 5BU"
+        },
+        {
+          "name": "My Group Printing",
+          "taxonomy_primary": "professional_service",
+          "postcode": "DA1 5ED"
+        },
+        {
+          "name": "Permiserv",
+          "taxonomy_primary": "printing_service",
+          "postcode": "DA1 5BP"
+        },
+        {
+          "name": "C M P",
+          "taxonomy_primary": "printing_service",
+          "postcode": "DA1 5BP"
+        },
+        {
+          "name": "Green Inc",
+          "taxonomy_primary": "commercial_printer",
+          "postcode": "DA1 1JA"
+        }
+      ]
+    },
+    "memorial_masonry": {
+      "leads": 22,
+      "named": 22,
+      "valid_uk_postcode": 19,
+      "website_present": 13,
+      "recognised_source_licences": 22,
+      "samples": [
+        {
+          "name": "Wilmington Memorial Hall",
+          "taxonomy_primary": "community_center",
+          "postcode": "DA2 7DW"
+        },
+        {
+          "name": "Milan Memorials",
+          "taxonomy_primary": "monument",
+          "postcode": "DA1 1HP"
+        },
+        {
+          "name": "Dartford War Memorial",
+          "taxonomy_primary": "monument",
+          "postcode": "DA1 1EU"
+        },
+        {
+          "name": "North kent Stone Masonry",
+          "taxonomy_primary": null,
+          "postcode": "DA10 0LY"
+        },
+        {
+          "name": "Bevan's War Memorial",
+          "taxonomy_primary": "monument",
+          "postcode": "DA11 9HD"
+        }
+      ]
+    },
+    "cemetery_burial": {
+      "leads": 24,
+      "named": 24,
+      "valid_uk_postcode": 20,
+      "website_present": 10,
+      "recognised_source_licences": 24,
+      "samples": [
+        {
+          "name": "Joyce Green Cemetery",
+          "taxonomy_primary": "cremation_service",
+          "postcode": "DA1 5QE"
+        },
+        {
+          "name": "Watling Street Cemetery",
+          "taxonomy_primary": "funeral_service",
+          "postcode": "DA2 6AA"
+        },
+        {
+          "name": "Stone Cemetery",
+          "taxonomy_primary": "community_and_government",
+          "postcode": "DA9 9DX"
+        },
+        {
+          "name": "Swanscombe Cemetery",
+          "taxonomy_primary": "community_and_government",
+          "postcode": "DA10 0BP"
+        },
+        {
+          "name": "Gravesend Cemetery",
+          "taxonomy_primary": "cemetery",
+          "postcode": "DA11 8HW"
+        }
+      ]
+    },
+    "crematorium": {
+      "leads": 8,
+      "named": 8,
+      "valid_uk_postcode": 4,
+      "website_present": 4,
+      "recognised_source_licences": 8,
+      "samples": [
+        {
+          "name": "Thamesview Crematorium",
+          "taxonomy_primary": "funeral_service",
+          "postcode": ""
+        },
+        {
+          "name": "Randalls Park Crematorium, Leatherhead",
+          "taxonomy_primary": "park",
+          "postcode": ""
+        },
+        {
+          "name": "South Essex Crematorium",
+          "taxonomy_primary": "community_and_government",
+          "postcode": "RM14 2UY"
+        },
+        {
+          "name": "Pitsea Crematorium Family Gardens",
+          "taxonomy_primary": "funeral_service",
+          "postcode": ""
+        },
+        {
+          "name": "Bowers Gifford Crematorium",
+          "taxonomy_primary": "cafe",
+          "postcode": ""
+        }
+      ]
+    },
+    "catering_venues": {
+      "leads": 128,
+      "named": 128,
+      "valid_uk_postcode": 126,
+      "website_present": 83,
+      "recognised_source_licences": 128,
+      "samples": [
+        {
+          "name": "Christopher Anthony Catering",
+          "taxonomy_primary": "caterer",
+          "postcode": "DA1 5BW"
+        },
+        {
+          "name": "Relish",
+          "taxonomy_primary": "caterer",
+          "postcode": "DA1 5BW"
+        },
+        {
+          "name": "Alliance South East",
+          "taxonomy_primary": "caterer",
+          "postcode": "DA1 1JG"
+        },
+        {
+          "name": "Top Tier Caterers",
+          "taxonomy_primary": "restaurant",
+          "postcode": "DA1 2DX"
+        },
+        {
+          "name": "Dinner At Yours",
+          "taxonomy_primary": "caterer",
+          "postcode": "DA1 1BE"
+        }
+      ]
+    },
+    "musician_av": {
+      "leads": 53,
+      "named": 53,
+      "valid_uk_postcode": 52,
+      "website_present": 41,
+      "recognised_source_licences": 53,
+      "samples": [
+        {
+          "name": "Interlink Scientific Services",
+          "taxonomy_primary": "b2b_audio_visual_production",
+          "postcode": "DA1 5ED"
+        },
+        {
+          "name": "Creative Audio Design",
+          "taxonomy_primary": "b2b_audio_visual_production",
+          "postcode": "DA2 7SA"
+        },
+        {
+          "name": "Hypa",
+          "taxonomy_primary": "event_technology_service",
+          "postcode": "DA1 1LJ"
+        },
+        {
+          "name": "Yesterday Reborn Ltd.",
+          "taxonomy_primary": "b2b_audio_visual_production",
+          "postcode": "DA1 2LD"
+        },
+        {
+          "name": "Twnty Music",
+          "taxonomy_primary": "musician",
+          "postcode": "DA1 5UJ"
+        }
+      ]
+    },
+    "repatriation": {
+      "leads": 1,
+      "named": 1,
+      "valid_uk_postcode": 1,
+      "website_present": 1,
+      "recognised_source_licences": 1,
+      "samples": [
+        {
+          "name": "Repatriation Of The Deceased",
+          "taxonomy_primary": "travel_and_transportation",
+          "postcode": "DA11 0BH"
+        }
+      ]
+    }
+  }
+}

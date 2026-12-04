@@ -51,7 +51,8 @@ from app.candidate_quality import normalise_identity_name, normalise_postcode
 
 PRICING_ENRICHMENT_KEY = "pricing_enrichment"
 PRICING_ENRICHMENT_VERSION = "pricing-enrichment-v4"
-PRICE_PARSER_VERSION = "deterministic-price-parser-v4"
+PRICE_PARSER_VERSION = "deterministic-price-parser-v6"
+SAFE_PDF_PARSER_VERSIONS = {"deterministic-price-parser-v5", PRICE_PARSER_VERSION}
 # Keep each response bounded while allowing ordinary media-rich funeral sites
 # (many return >1 MB of HTML). PDF parsing remains bounded by both this cap and
 # MAX_PDF_PAGES/MAX_TEXT_PER_PAGE below.
@@ -292,6 +293,13 @@ def queue_overture_candidate_for_pricing(
     This is independent of provider publication status; exceptions still require
     identity review before a provider can be linked to the candidate.
     """
+    # The current parser is specific to funeral-price evidence. New general
+    # service categories still receive website assessment but must not be
+    # assigned funeral package prices until a category-specific parser exists.
+    from app.service_categories import OVERTURE_RELATED_TAXONOMIES
+    provider = db.get(Provider, candidate.provider_id) if candidate.provider_id else None
+    if provider and provider.provider_type in set(OVERTURE_RELATED_TAXONOMIES.values()):
+        return False
     evidence = dict(candidate.first_party_evidence or {})
     if not (
         evidence.get("website_url")
@@ -402,11 +410,11 @@ def _read_robots(origin: str) -> RobotFileParser:
     )
     if redirect_issue:
         raise PricePageBlocked(f"robots.txt redirect could not be safely checked ({redirect_issue}).")
-    if status >= 400:
+    if status >= 400 and status not in (404, 410):
         raise PricePageBlocked(f"robots.txt could not be checked (HTTP {status}).")
     parser = RobotFileParser()
     parser.set_url(origin + "/robots.txt")
-    parser.parse(body.decode("utf-8", errors="replace").splitlines())
+    parser.parse([] if status in (404, 410) else body.decode("utf-8", errors="replace").splitlines())
     return parser
 
 
@@ -879,6 +887,18 @@ def _line_service_category(line: str) -> str:
     return "other"
 
 
+def _explicit_unattended_package(line: str) -> tuple[str, str] | None:
+    """Recognise a clearly labelled package, never a crematorium fee."""
+    text = _normalise_space(line).casefold().replace("’", "'")
+    match = re.match(r"^(?:\d{1,2}[.)]?\s+)?unattended\s+(cremation|burial)\b", text)
+    if not match or not re.search(r"\b(?:package|what(?:'s| is) included)\b", text):
+        return None
+    if re.search(r"\b(?:crematorium|third[- ]party|disbursement|additional|fee|fees)\b", text):
+        return None
+    kind = match.group(1)
+    return f"unattended_{kind}", f"Unattended {kind}"
+
+
 def _extract_positioned_pdf_prices(page: dict) -> list[dict]:
     """Extract PDF prices by visual row/column position, not flattened text order.
 
@@ -929,6 +949,13 @@ def _extract_positioned_pdf_prices(page: dict) -> list[dict]:
         match_list = list(GBP_AMOUNT.finditer(fragment["text"]))
         if not match_list:
             continue
+        # PDF glyph runs can split a single number into e.g. "£4", "9", "9".
+        # Never treat the first fragment as a complete amount when adjacent
+        # numeric glyphs on the same baseline may continue it.
+        if any(other is not fragment and abs(other["y"] - fragment["y"]) <= 1.6
+               and 0 < other["x"] - fragment["x"] <= 25
+               and re.fullmatch(r"[\d,.]+", other["text"]) for other in fragments):
+            continue
         amount = Decimal(match_list[0].group(1).replace(",", "")).quantize(Decimal("0.01"))
         upper = None
         quote_value = fragment["text"]
@@ -975,6 +1002,11 @@ def _extract_positioned_pdf_prices(page: dict) -> list[dict]:
 
         row_values = [value for value in value_tokens
                       if abs(value["y"] - baseline["y"]) <= 1.6]
+        # Generic side-by-side columns cannot safely share the same label
+        # search. Only a separately recognised header-labelled fee matrix has
+        # enough structure to bind multiple columns automatically.
+        if not is_crematorium_matrix and sum(fragment["text"].count("£") for fragment in row_fragments) > 1:
+            continue
         for value in row_values:
             if value.get("source_fragment_id") in consumed_fragment_ids:
                 continue
@@ -1063,6 +1095,14 @@ def _extract_rule_based_prices(pages: list[dict]) -> dict:
             if positioned:
                 extracted.extend(positioned)
                 continue
+            fragments = page.get("positioned_fragments") or []
+            x_positions = {round(float(fragment["x"]), 1) for fragment in fragments if isinstance(fragment, dict) and "x" in fragment}
+            standard_headers = {section for line in lines if (section := _standard_price_list_section(line))}
+            # If the PDF exposes multiple horizontal positions but no safe
+            # bindings survive, flattened text could cross columns. A clearly
+            # standardised single-column list may still use line extraction.
+            if fragments and (len(x_positions) > 1 or not {"attended_funeral", "unattended_funeral"} <= standard_headers):
+                continue
             lines = [line for idx, line in enumerate(lines) if idx not in consumed]
         lines = _merge_split_price_rows(lines)
         active_group = None
@@ -1071,6 +1111,10 @@ def _extract_rule_based_prices(pages: list[dict]) -> dict:
         standard_section = None
         standard_section_line = None
         for index, line in enumerate(lines):
+            # Comparison tables can flatten several package labels into one
+            # sentence; their first amount is not safely tied to a row.
+            if re.match(r"^at\s+a\s+glance\b", line, re.I) and len(re.findall(r"\b(?:funeral|cremation|burial)\b", line, re.I)) >= 2:
+                continue
             if re.search(r"\bprices?\s+on\s+request\b", line, re.I):
                 continue
             if re.search(r"\b(?:dignity funerals ltd|registered office|company number)\b", line, re.I):
@@ -1127,7 +1171,8 @@ def _extract_rule_based_prices(pages: list[dict]) -> dict:
                     continue
                 amount_upper = values[1]
                 price_basis = "range"
-            elif re.search(r"\bfrom\b", line[:matches[0].start()], re.I):
+            elif re.search(r"\bfrom\s*$", line[:matches[0].start()], re.I):
+                # "procession from home" is ordinary prose, not a starting price.
                 price_basis = "from"
 
             service_name = GBP_AMOUNT.sub(" ", line)
@@ -1176,6 +1221,10 @@ def _extract_rule_based_prices(pages: list[dict]) -> dict:
                     service_name = option_group_name
                 service_category = _line_service_category(line)
                 fee_type = _line_fee_type(line, option_group_name)
+                explicit_package = _explicit_unattended_package(line)
+                if explicit_package:
+                    service_category, option_group_name = explicit_package
+                    fee_type = "package"
                 quote_lines = ([active_group_line, line]
                                if active_group_line and active_group_line != line else [line])
             quote = _normalise_space(" ".join(quote_lines))
@@ -1751,7 +1800,7 @@ def _reconcile_legacy_price_artifacts(
         if not decision:
             continue
         row.review_status = decision
-        row.reviewed_by = "system:pricing-parser-v4-reconciliation"
+        row.reviewed_by = "system:pricing-parser-v6-reconciliation"
         row.reviewed_at = now
         row.review_notes = reason
         provenance["verification_status"] = "rejected" if decision == "rejected" else "unverified"
@@ -1763,7 +1812,7 @@ def _reconcile_legacy_price_artifacts(
             entity_type="pricing_evidence",
             entity_id=row.id,
             action="legacy_price_evidence_reconciled",
-            actor="system:pricing-parser-v4-reconciliation",
+            actor="system:pricing-parser-v6-reconciliation",
             detail={"review_status": decision, "candidate_id": candidate.id,
                     "parser_version": PRICE_PARSER_VERSION, "review_notes": reason},
         ))
@@ -1786,7 +1835,8 @@ def enrich_overture_candidate_prices(self, candidate_id: int):
         if not candidate:
             return {"status": "missing", "candidate_id": candidate_id}
         provider = db.get(Provider, candidate.provider_id) if candidate.provider_id else None
-        if not provider or provider.provider_type not in set(OVERTURE_IMPORT_SERVICE_TYPES.values()):
+        from app.service_categories import OVERTURE_RELATED_TAXONOMIES
+        if not provider or provider.provider_type not in (set(OVERTURE_IMPORT_SERVICE_TYPES.values()) - set(OVERTURE_RELATED_TAXONOMIES.values())):
             _set_candidate_pricing_status(
                 db, candidate, "awaiting_provider",
                 extra={"last_error": "The Overture candidate needs a linked funeral-director record before price evidence can be stored."},

@@ -1189,3 +1189,88 @@ def test_approving_source_requeues_candidates_waiting_for_source_permission(monk
     assert marker["permission_approved_by"] == "reviewer-test"
     db.close()
     engine.dispose()
+
+def test_price_robots_missing_is_distinct_from_denied(monkeypatch):
+    from app import pricing_enrichment
+    monkeypatch.setattr(pricing_enrichment, "_get_with_safe_redirects", lambda *args: (404, {}, b"not found", "https://example.org/robots.txt", 0, None))
+    assert pricing_enrichment._read_robots("https://example.org").can_fetch("EverguideEvidenceBot", "https://example.org/prices")
+    monkeypatch.setattr(pricing_enrichment, "_get_with_safe_redirects", lambda *args: (403, {}, b"", "https://example.org/robots.txt", 0, None))
+    with pytest.raises(pricing_enrichment.PricePageBlocked):
+        pricing_enrichment._read_robots("https://example.org")
+
+def test_public_prices_hide_stale_unreviewed_and_collapse_exact_duplicates_only():
+    from datetime import datetime, timedelta, timezone
+    from app.routers.providers import _public_price_rows
+    engine,factory=_factory();db=factory();provider,branch,candidate,permission=_seed_approved_candidate(db)
+    now=datetime.now(timezone.utc)
+    def price(name, *, age=0, quote="Simple service £1,000", status="pending", group="Service"):
+        return PricingEvidence(provider_id=provider.id,branch_id=branch.id,service_category="funeral",service_name=name,
+            option_group_name=group,fee_type="package",amount=Decimal("1000"),price_basis="fixed",currency="GBP",
+            includes=[],excludes=[],applicability={},source_name="Example",source_url="https://example.org/prices",
+            source_rights_basis="First party",source_permission_id=permission.id,source_retrieved_at=now-timedelta(days=age),
+            evidence_sha256="a"*64,evidence_excerpt=quote,evidence_payload={"provenance":{"extraction_method":"deterministic_rules","source_page_number":1}},review_status=status)
+    db.add_all([price("Simple service"),price("Simple service"),price("Simple service",group="Different option"),price("Old service",age=181),price("Reviewed service",age=181,status="approved")]);db.commit()
+    result=_public_price_rows(db,provider,branch)
+    assert [r["service_name"] for r in result].count("Simple service")==2
+    assert "Old service" not in [r["service_name"] for r in result]
+    assert "Reviewed service" in [r["service_name"] for r in result]
+    assert db.query(PricingEvidence).count()==5
+    db.close();engine.dispose()
+
+
+def test_explicit_nonstandard_unattended_package_does_not_treat_fees_as_packages():
+    from app.pricing_enrichment import _explicit_unattended_package
+    line="01 Unattended Cremation For families who want care without a ceremony. £1,644 What’s included"
+    page={"url":"https://example.org/prices","title":"Packages", "text":line,"lines":[line],"sha256":"a"*64,"source_format":"html"}
+    rows=_validate_extracted_prices(_extract_rule_based_prices([page]),[page])
+    assert any(row["service_category"]=="unattended_cremation" and row["fee_type"]=="package" for row in rows)
+    assert _explicit_unattended_package("Unattended cremation fee £500 what is included") is None
+    assert _explicit_unattended_package("Unattended cremation £500") is None
+
+def test_pdf_positioned_parser_rejects_split_amounts_and_unlabelled_columns():
+    page={"url":"https://example.org/prices.pdf","title":"Price list","sha256":"a"*64,"source_format":"pdf","source_page_number":1,"text":"Coffin £499 Service £295 Other fee £400",
+          "positioned_fragments":[{"x":10,"y":100,"text":"Coffin"},{"x":100,"y":100,"text":"£4"},{"x":111,"y":100,"text":"9"},{"x":117,"y":100,"text":"9"},{"x":10,"y":80,"text":"Service"},{"x":100,"y":80,"text":"£295"},{"x":200,"y":80,"text":"Other fee"},{"x":300,"y":80,"text":"£400"}]}
+    assert _extract_positioned_pdf_prices(page)==[]
+    assert _extract_rule_based_prices([page])["prices"]==[]
+
+
+def test_unreviewed_old_pdf_evidence_is_hidden_but_reviewed_or_refreshed_remains():
+    from app.routers.providers import _public_price_rows
+    from app.pricing_enrichment import PRICE_PARSER_VERSION
+    engine,factory=_factory();db=factory();provider,branch,candidate,permission=_seed_approved_candidate(db)
+    def price(name,version,status):
+        return PricingEvidence(provider_id=provider.id,branch_id=branch.id,service_category="funeral",service_name=name,fee_type="item",amount=Decimal("100"),price_basis="fixed",currency="GBP",includes=[],excludes=[],applicability={},source_name="Example",source_url="https://example.org/prices.pdf",source_rights_basis="First party",source_permission_id=permission.id,evidence_sha256="a"*64,evidence_excerpt=name+" £100",evidence_payload={"provenance":{"extraction_method":"deterministic_rules","source_format":"pdf","parser_version":version}},review_status=status)
+    db.add_all([price("Old pending","deterministic-price-parser-v4","pending"),price("New pending",PRICE_PARSER_VERSION,"pending"),price("Reviewed","deterministic-price-parser-v4","approved")]);db.commit()
+    names={x["service_name"] for x in _public_price_rows(db,provider,branch)}
+    assert names=={"New pending","Reviewed"}
+    assert db.query(PricingEvidence).count()==3
+    db.close();engine.dispose()
+
+
+def test_unreviewed_zero_price_is_held_without_erasing_evidence():
+    from app.routers.providers import _public_price_rows
+    engine,factory=_factory();db=factory();provider,branch,candidate,permission=_seed_approved_candidate(db)
+    row=PricingEvidence(provider_id=provider.id,branch_id=branch.id,service_category="other",service_name="Special charge",fee_type="item",amount=Decimal("0"),price_basis="fixed",currency="GBP",includes=[],excludes=[],applicability={},source_name="Example",source_url="https://example.org/prices",source_rights_basis="First party",source_permission_id=permission.id,evidence_sha256="a"*64,evidence_excerpt="Special charge £0",evidence_payload={"provenance":{"extraction_method":"deterministic_rules","source_format":"html"}},review_status="pending")
+    db.add(row);db.commit()
+    assert _public_price_rows(db,provider,branch)==[]
+    row.review_status="approved";db.commit()
+    assert _public_price_rows(db,provider,branch)[0]["amount"]=="0.00"
+    db.close();engine.dispose()
+
+
+def test_from_in_descriptive_prose_does_not_imply_starting_price():
+    lines=["Simple Funeral A service without a procession from home £2,999", "Direct cremation from £1,100"]
+    page={"url":"https://example.org/prices","title":"Prices","text":" ".join(lines),"lines":lines,"sha256":"a"*64,"source_format":"html"}
+    prices=_validate_extracted_prices(_extract_rule_based_prices([page]),[page])
+    assert [r["price_basis"] for r in prices]==["fixed","from"]
+
+
+def test_old_ambiguous_html_is_held_but_clear_and_reviewed_prices_remain():
+    from app.routers.providers import _public_price_rows
+    engine,factory=_factory();db=factory();provider,branch,candidate,permission=_seed_approved_candidate(db)
+    def price(name, quote, basis="fixed", status="pending"):
+        return PricingEvidence(provider_id=provider.id,branch_id=branch.id,service_category="funeral",service_name=name,fee_type="package",amount=Decimal("1000"),price_basis=basis,currency="GBP",includes=[],excludes=[],applicability={},source_name="Example",source_url="https://example.org/prices",source_rights_basis="First party",source_permission_id=permission.id,evidence_sha256="a"*64,evidence_excerpt=quote,evidence_payload={"provenance":{"extraction_method":"deterministic_rules","source_format":"html","parser_version":"deterministic-price-parser-v1"}},review_status=status)
+    db.add_all([price("Prose", "Procession from home £1,000", "from"),price("Clear", "Funeral from £1,000", "from"),price("Combined", "Funeral £1,000 or cremation £500"),price("Reviewed", "Funeral £1,000 or cremation £500",status="approved")]);db.commit()
+    assert {row["service_name"] for row in _public_price_rows(db,provider,branch)}=={"Clear","Reviewed"}
+    assert db.query(PricingEvidence).count()==4
+    db.close();engine.dispose()

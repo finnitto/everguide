@@ -18,6 +18,7 @@ from app.config import settings
 from app.database import SessionLocal
 from app.models import AuditEvent, OvertureImportRun
 from app.overture_tasks import import_overture_records, _fetch_ons_england_geometry, _inside_boundary
+from app.service_categories import OVERTURE_RELATED_TAXONOMIES
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,14 @@ WHERE bbox.xmin <= ? AND bbox.xmax >= ?
     OR regexp_matches(lower(coalesce(names.primary, '')), '(funeral|undertaker|undertaking|mortuary|cremation|burial)')
   )
 """
+
+
+def discovery_sql(include_related: bool = False) -> str:
+    if not include_related:
+        return DISCOVERY_SQL
+    # Constants are maintained in code rather than supplied by a caller.
+    exact_categories = ", ".join("'" + name + "'" for name in sorted(OVERTURE_RELATED_TAXONOMIES))
+    return DISCOVERY_SQL.replace("\n  )\n", "\n    OR lower(coalesce(taxonomy.primary, '')) IN (" + exact_categories + ")\n  )\n")
 
 
 def _now():
@@ -146,7 +155,7 @@ def _query_latest_places(release: str):
         connection.execute("SET enable_progress_bar=false")
         min_lon, min_lat, max_lon, max_lat = ENGLAND_BBOX
         logger.info("Overture %s: submitting England bbox Parquet query; batch_size=%s", release, settings.overture_feed_batch_size)
-        cursor = connection.execute(DISCOVERY_SQL, [PLACES_S3_TEMPLATE.format(release=release), max_lon, min_lon, max_lat, min_lat])
+        cursor = connection.execute(discovery_sql(settings.overture_related_services_enabled), [PLACES_S3_TEMPLATE.format(release=release), max_lon, min_lon, max_lat, min_lat])
         batch_number = 0
         rows_seen = 0
         while True:
@@ -212,8 +221,8 @@ def _scheduled_run_for_task(db, release: str, task_id: str | None):
 
 
 @celery_app.task(name="everguide.overture.poll_latest_release", bind=True, max_retries=3, default_retry_delay=300)
-def poll_latest_overture_release(self):
-    """Check STAC daily; ingest only when a previously unseen release appears."""
+def poll_latest_overture_release(self, force: bool = False):
+    """Check STAC daily; a deliberate force also scans an unchanged release."""
     if not settings.overture_feed_enabled:
         logger.info("Overture scheduled feed is disabled; skipping release check")
         return {"status": "disabled"}
@@ -227,7 +236,7 @@ def poll_latest_overture_release(self):
         recent_runs = db.query(OvertureImportRun).order_by(OvertureImportRun.id.desc()).limit(30).all()
         for previous in recent_runs:
             meta = (previous.outcomes or {}).get("_meta", {})
-            if meta.get("ingestion_method") == "scheduled_parquet" and previous.source_release == release and previous.status in {"imported", "processing", "completed"}:
+            if not force and meta.get("ingestion_method") == "scheduled_parquet" and previous.source_release == release and previous.status in {"imported", "processing", "completed"}:
                 db.add(AuditEvent(entity_type="overture_feed", entity_id=0, action="latest_release_unchanged",
                     detail={"latest_release": release, "checked_at": _now().isoformat()}))
                 db.commit()
@@ -237,7 +246,7 @@ def poll_latest_overture_release(self):
         run_id = run.id
         db.add(AuditEvent(entity_type="overture_feed", entity_id=0,
             action="release_ingestion_resumed" if resumed else "release_ingestion_started",
-            detail={"release": release, "run_id": run_id, "task_id": task_id, "scope": "england"}))
+            detail={"release": release, "run_id": run_id, "task_id": task_id, "scope": "england", "forced": force}))
         db.commit()
         logger.info("Overture release %s: %s import run %s", release, "resuming" if resumed else "created", run_id)
         logger.info("Overture release %s: retrieving official England boundary geometry", release)

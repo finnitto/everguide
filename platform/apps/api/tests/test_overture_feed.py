@@ -73,6 +73,25 @@ def test_poll_skips_release_already_ingested(monkeypatch):
     db.close(); engine.dispose()
 
 
+def test_forced_scan_of_same_release_creates_a_new_audited_run(monkeypatch):
+    engine, factory = _session_factory()
+    monkeypatch.setattr(overture_feed, "SessionLocal", factory)
+    monkeypatch.setattr(overture_feed, "_get_latest_release", lambda: "2026-10-21.0")
+    monkeypatch.setattr(overture_feed, "_fetch_ons_england_geometry", lambda: {})
+    monkeypatch.setattr(overture_feed, "_query_latest_places", lambda release: iter([]))
+    monkeypatch.setattr(overture_feed.settings, "overture_feed_enabled", True)
+    monkeypatch.setattr(overture_feed.settings, "overture_auto_process", False)
+    db = factory()
+    db.add(OvertureImportRun(status="completed", source_release="2026-10-21.0", outcomes={"_meta": {"ingestion_method": "scheduled_parquet"}}))
+    db.commit(); db.close()
+    result = overture_feed.poll_latest_overture_release.run(force=True)
+    assert result["status"] == "imported"
+    db = factory()
+    assert db.query(OvertureImportRun).count() == 2
+    assert db.query(AuditEvent).filter_by(action="release_ingestion_started").one().detail["forced"] is True
+    db.close(); engine.dispose()
+
+
 def test_ons_england_geometry_fetches_all_pages_and_retains_authority_codes(monkeypatch):
     features = []
     for i in range(501):

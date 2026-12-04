@@ -1,0 +1,44 @@
+.service-journeys { margin: 2rem 0 2.5rem; }
+.service-journeys-heading { display:flex; align-items:end; justify-content:space-between; gap:1rem; margin-bottom:1rem; }
+.service-journeys-heading h2 { margin:0; font-size:clamp(1.4rem,2.5vw,2rem); }
+.service-journeys-heading p { margin:0; max-width:27rem; color:#536b60; }
+.service-journeys-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:1rem; }
+.service-journey { min-width:0; padding:1.3rem; background:rgba(255,255,255,.83); border:1px solid rgba(30,79,56,.08); border-radius:1.2rem; box-shadow:0 8px 28px rgba(27,58,39,.045); }
+.service-journey-icon { display:grid; place-items:center; width:2.35rem; height:2.35rem; border-radius:.8rem; background:#e5f1e8; color:#356d4e; font-size:1.15rem; }
+.service-journey:nth-child(3n+2) .service-journey-icon { background:#f6e8de; color:#885d45; }
+.service-journey:nth-child(3n) .service-journey-icon { background:#eeeaf5; color:#6d5e81; }
+.service-journey h3 { margin:.9rem 0 .4rem; font-size:1.05rem; }
+.service-journey p { color:#536b60; line-height:1.5; margin:0 0 .9rem; font-size:.9rem; }
+.service-journey-choices { display:flex; gap:.45rem; flex-wrap:wrap; align-content:flex-start; align-items:flex-start; }
+.service-journey-choices button,.service-journey-choices a { font:inherit; font-size:.82rem; text-decoration:none; color:#225d42; background:#f4f8f3; border:1px solid #dce9de; border-radius:999px; padding:.4rem .7rem; max-width:100%; overflow-wrap:anywhere; cursor:pointer; }
+.service-journey-choices button:hover,.service-journey-choices a:hover { background:#e2efe4; border-color:#a8cdb1; }
+.service-journey-choices button:focus-visible,.service-journey-choices a:focus-visible { outline:3px solid #2f7651; outline-offset:2px; }
+.service-search-context { color:#456454; margin:1rem 0; line-height:1.6; }
+.service-search-context a { color:#1c6041; text-decoration:underline; }
+.service-questions li { margin:.45rem 0; line-height:1.55; }
+@media(max-width:900px) { .service-journeys-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:650px) { .service-journeys-grid { grid-template-columns:1fr; } .service-journeys-heading { display:block; } .service-journeys-heading p { margin-top:.4rem; } }
+
+/* Share the icon, heading, description and action rows between neighbouring
+   cards, so action buttons start at the same height even when text wraps. */
+@supports (grid-template-rows: subgrid) {
+  @media (min-width:651px) {
+    .service-journeys-grid { row-gap:0; }
+    .service-journey { display:grid; grid-row:span 4; grid-template-rows:subgrid; row-gap:0; margin-bottom:1rem; }
+  }
+}
+
+/* Bring the complete search form into view without a virtual keyboard jump. */
+.services-search { scroll-margin-top:16px; }
+.services-search-online-note { flex:1 1 160px; min-width:0; padding:13px 0; color:#536b60; font-size:13px; }
+@media(max-width:650px) {
+  .services-directory .services-search { display:flex; flex-direction:column; align-items:stretch; gap:10px; width:100%; padding:12px; box-sizing:border-box; }
+  .services-directory .services-search input,
+  .services-directory .services-search-online-note,
+  .services-directory .services-search select,
+  .services-directory .services-search button { display:block; flex:none; width:100%; min-width:0; max-width:none; box-sizing:border-box; }
+  .services-directory .services-search input { min-height:46px; padding:11px 10px; }
+  .services-directory .services-search-online-note { padding:8px 10px; }
+  .services-directory .services-search select,
+  .services-directory .services-search button { min-height:46px; }
+}

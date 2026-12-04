@@ -200,6 +200,56 @@ def _structured_funeral_home_data(decoded: str):
     """Backward-compatible name for the expanded factual provider extractor."""
     return _extract_funeral_provider_data(decoded)
 
+def _extract_related_business_data(decoded: str, checked_url: str) -> list[dict]:
+    """Retain bounded, first-party structured business facts, never page bodies."""
+    scripts = re.findall(r'<script\b[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script\s*>', decoded, re.I | re.S)
+    checked_host = _provider_host_key(urllib.parse.urlsplit(checked_url).hostname or "")
+    results = []
+    allowed_types = {"florist": "florist", "caterer": "caterer", "printingservice": "stationery", "musician": "musician"}
+    for raw in scripts[:30]:
+        try:
+            payload = json.loads(html.unescape(raw.strip()))
+        except (TypeError, ValueError):
+            continue
+        stack = payload if isinstance(payload, list) else [payload]
+        while stack and len(results) < 20:
+            item = stack.pop(0)
+            if not isinstance(item, dict):
+                continue
+            graph = item.get("@graph")
+            if isinstance(graph, list):
+                stack.extend(graph[:100])
+            types = item.get("@type") or []
+            types = [types] if isinstance(types, str) else types if isinstance(types, list) else []
+            type_names = {str(value).rsplit("/", 1)[-1].lower() for value in types}
+            categories = {allowed_types[value] for value in type_names if value in allowed_types}
+            # Generic schema types need a specific, affirmative description on
+            # the same entity; page-wide mentions or a supplier are not enough.
+            description = str(item.get("description") or "")[:1000].lower()
+            if type_names & {"localbusiness", "professionalservice", "organization"}:
+                if re.search(r"\b(?:funeral flowers|florist|flower shop|flower arrangements)\b", description):
+                    categories.add("florist")
+                if re.search(r"\b(?:funeral stationery|funeral printing|orders? of service printing)\b", description) and not re.search(r"\b(?:equipment|machinery|suppl(?:ier|ies))\b", description):
+                    categories.add("stationery")
+                if re.search(r"\b(?:funeral catering|wake catering|catering for funerals)\b", description):
+                    categories.add("caterer")
+            categories = sorted(categories)
+            name = re.sub(r"\s+", " ", str(item.get("name") or "")).strip()[:240]
+            address = item.get("address")
+            address = address if isinstance(address, dict) else {}
+            postcode = str(address.get("postalCode") or "").strip().upper()[:12]
+            item_url = str(item.get("url") or "")[:1000]
+            try:
+                item_host = _provider_host_key(urllib.parse.urlsplit(item_url).hostname or "")
+            except ValueError:
+                continue
+            status = str(item.get("businessStatus") or "").lower()
+            if not categories or len(name) < 3 or not postcode or not checked_host or item_host != checked_host or "closed" in status:
+                continue
+            results.append({"name": name, "postcode": postcode, "categories": categories, "url": item_url, "source": "schema_org"})
+    return results
+
+
 def verify_candidate(url: str):
     max_redirects = int(getattr(settings, "website_max_redirects", DEFAULT_MAX_REDIRECTS))
     max_redirects = max(0, min(max_redirects, 5))
@@ -215,11 +265,13 @@ def verify_candidate(url: str):
         )
         if robots_issue:
             raise ValueError(f"robots.txt redirect could not be safely checked ({robots_issue}); page was not fetched.")
-        if robots_status >= 400:
+        # A confirmed missing robots.txt has no rules. Other failures, including
+        # access-denied and server errors, do not establish permission to crawl.
+        if robots_status >= 400 and robots_status not in (404, 410):
             raise ValueError(f"robots.txt could not be checked (HTTP {robots_status}); page was not fetched.")
         parser = RobotFileParser()
         parser.set_url(robots_url)
-        parser.parse(robots_body.decode("utf-8", errors="replace").splitlines())
+        parser.parse([] if robots_status in (404, 410) else robots_body.decode("utf-8", errors="replace").splitlines())
         if not parser.can_fetch(USER_AGENT, current_url):
             return {"status": "robots_disallowed", "final_url": current_url, "http_status": None,
                     "content_type": None, "page_title": None, "robots_allowed": False,
@@ -289,9 +341,12 @@ def verify_candidate(url: str):
     title = html.unescape(re.sub(r"<[^>]+>", " ", match.group(1))).strip() if match else None
     title = re.sub(r"\s+", " ", title or "")[:500] or None
     extracted = _extract_funeral_provider_data(decoded)
+    related_extracted = _extract_related_business_data(decoded, current_url)
     return {"status": "reachable", "final_url": current_url, "http_status": code,
             "content_type": content_type, "page_title": title, "robots_allowed": True,
             "content_sha256": hashlib.sha256(body).hexdigest(), "extracted_data": extracted,
+            "robots_http_status": robots_status, "robots_rules": "not_found" if robots_status in (404, 410) else "checked",
+            "related_business_evidence": related_extracted,
             "redirect_count": redirects_followed,
             "detail": ("Technical reachability and structured business identity signals were checked. "
                        "Only extracted identity fields and a content digest are retained; the page body is discarded." if extracted else
