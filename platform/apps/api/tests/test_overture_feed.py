@@ -1,5 +1,7 @@
 import io
 import json
+import sys
+import types
 from datetime import datetime, timezone
 
 from sqlalchemy import create_engine
@@ -53,6 +55,21 @@ def test_normalise_record_retains_gers_and_contributor_provenance():
     assert result["website"] == "https://example.org"
     assert result["sources_json"][0]["record_id"] == "abc"
     assert result["geography_scope"] == "england"
+
+
+def test_cloud_scan_configures_writable_home_before_loading_extensions(monkeypatch):
+    calls = []
+    class Connection:
+        def execute(self, sql, *args):
+            calls.append((sql, args))
+            return self
+        def fetchmany(self, size): return []
+        def close(self): pass
+    monkeypatch.setitem(sys.modules, "duckdb", types.SimpleNamespace(connect=lambda **kwargs: Connection()))
+    assert list(overture_feed._query_latest_places("2026-11-18.0")) == []
+    assert calls[0][0] == "SET home_directory = ?"
+    assert calls[0][1][0][0]
+    assert calls[1][0] == "INSTALL httpfs"
 
 
 def test_poll_skips_release_already_ingested(monkeypatch):

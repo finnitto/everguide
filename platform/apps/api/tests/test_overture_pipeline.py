@@ -727,6 +727,36 @@ def test_processing_run_scope_is_filtered_before_batch_limit(monkeypatch):
     db.close(); engine.dispose()
 
 
+def test_scheduled_import_queues_remaining_batches_and_finishes(monkeypatch):
+    from app.models import OvertureImportRun
+    engine, factory = _session_factory()
+    monkeypatch.setattr(overture_tasks, "SessionLocal", factory)
+    monkeypatch.setattr(overture_tasks, "_fetch_ons_geometry", lambda: {
+        "type": "Polygon", "coordinates": [[[0, 0], [2, 0], [2, 2], [0, 2], [0, 0]]]})
+    monkeypatch.setattr(overture_tasks, "assess_overture_candidate", lambda *a, **k: {
+        "outcome": "excluded", "reasons": "not_funeral_director:cemetery",
+        "ruleset_version": "test", "confidence": 0})
+    dispatched = []
+    monkeypatch.setattr(overture_tasks.process_overture_candidates, "delay", lambda *args: dispatched.append(args))
+    db = factory(); run = OvertureImportRun(status="imported", records_received=21)
+    db.add(run); db.flush()
+    for i in range(21):
+        db.add(OvertureCandidate(gers_id=f"scheduled-{i}", candidate_name=f"Cemetery {i}",
+            postcode="RM18 7QX", raw_data={"geography_scope": "thurrock", "name": f"Cemetery {i}"},
+            outcome="awaiting_enrichment", status="awaiting_enrichment", last_import_run_id=run.id))
+    db.commit(); run_id = run.id; db.close()
+    assert overture_tasks.process_overture_candidates.run(run_id, 20)["records_processed"] == 20
+    assert dispatched == [(run_id, 20)]
+    db = factory(); run = db.get(OvertureImportRun, run_id)
+    assert run.status == "processing" and run.outcomes["_meta"]["processing_batches_queued"] == 1
+    db.close()
+    assert overture_tasks.process_overture_candidates.run(run_id, 20)["records_processed"] == 1
+    db = factory(); run = db.get(OvertureImportRun, run_id)
+    assert run.status == "completed" and run.records_processed == 21
+    assert run.outcomes["_meta"]["processing_batches_queued"] == 0
+    db.close(); engine.dispose()
+
+
 
 def test_duplicate_detection_ignores_same_name_postcode_peer_in_another_service_class():
     engine, factory = _session_factory()

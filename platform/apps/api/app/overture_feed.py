@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import tempfile
 import time
 import urllib.request
 from datetime import datetime, timezone
@@ -146,6 +147,9 @@ def _query_latest_places(release: str):
     connection = duckdb.connect(database=":memory:")
     started = time.monotonic()
     try:
+        # Containers can run with a non-existent HOME. DuckDB needs a writable
+        # home to cache its extensions before it can scan remote Parquet.
+        connection.execute("SET home_directory = ?", [tempfile.gettempdir()])
         logger.info("Overture %s: preparing DuckDB httpfs/spatial extensions", release)
         connection.execute("INSTALL httpfs")
         connection.execute("LOAD httpfs")

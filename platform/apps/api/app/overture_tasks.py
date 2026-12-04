@@ -1091,7 +1091,7 @@ def process_overture_candidates(self, run_id: int | None = None, limit: int = 20
             run_metadata = dict(((run.outcomes or {}).get("_meta") or {}))
             run.status = "processing"
             run.started_at = run.started_at or _now()
-            if enrichment_retry_run:
+            if enrichment_retry_run or "processing_batches_queued" in run_metadata:
                 run_metadata["processing_batches_queued"] = max(
                     0, int(run_metadata.get("processing_batches_queued") or 0) - 1,
                 )
@@ -1474,7 +1474,7 @@ def process_overture_candidates(self, run_id: int | None = None, limit: int = 20
                 OvertureCandidate.status == "processing").count()
             pending_batches = int(run_metadata.get("processing_batches_queued") or 0)
             next_batch_count = 0
-            if (enrichment_retry_run and unclaimed and not in_progress and not pending_batches):
+            if unclaimed and not in_progress and not pending_batches:
                 next_batch_count = min(8, (unclaimed + 19) // 20)
                 run_metadata["processing_batches_queued"] = next_batch_count
                 pending_batches = next_batch_count
