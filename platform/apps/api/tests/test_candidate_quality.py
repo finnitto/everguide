@@ -190,3 +190,8 @@ def test_funeral_directors_that_offer_cremation_or_funeral_plans_remain_in_scope
         basic_category="family_service",
         taxonomy_primary="funeral_service",
     ) == "funeral_director_candidate"
+
+
+def test_pet_crematorium_names_are_not_human_crematoria():
+    for name in ("Essex Pet Crematorium", "Suffolk Pet & Horse Crematorium", "Pets Country Crematorium"):
+        assert classify_service(name=name, taxonomy_primary="crematorium") == "pet_service"

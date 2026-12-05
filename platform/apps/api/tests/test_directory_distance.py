@@ -293,3 +293,29 @@ def test_public_listing_provenance_contains_only_linked_overture_assessment():
     assert providers._listing_provenance(db, [branch.id + 999]) == {}
     db.close()
     engine.dispose()
+
+
+def test_combined_cemetery_crematorium_appears_in_both_and_pet_sites_stay_hidden(monkeypatch):
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine); factory = sessionmaker(bind=engine)
+    with factory() as db:
+        for name, kind in [("Basildon Cemetery & Crematorium", "cemetery"), ("Quiet Cemetery", "cemetery"), ("Essex Pet Crematorium", "crematorium"), ("Human Crematorium", "crematorium")]:
+            provider = Provider(trading_name=name, provider_type=kind, status="published")
+            provider.branches = [Branch(branch_name=name, address_line_1="1 High Street", town_city="London", postcode="EC2V 5AA", latitude=51.5, longitude=-.1, status="published")]
+            db.add(provider)
+        db.commit()
+    def override_db():
+        with factory() as db: yield db
+    app.dependency_overrides[get_db] = override_db
+    monkeypatch.setattr(providers, "_resolve_search_centre", lambda _: ({"latitude": 51.5, "longitude": -.1}, "London"))
+    try:
+        with TestClient(app) as client:
+            query = {"q":"London", "radius_miles":2}
+            crem = client.get("/api/v1/directory/search", params={**query,"category":"crematorium"}).json()
+            cemetery = client.get("/api/v1/directory/search", params={**query,"category":"cemetery"}).json()
+            assert {r["branch_name"] for r in crem["items"]} == {"Basildon Cemetery & Crematorium", "Human Crematorium"}
+            assert {r["branch_name"] for r in cemetery["items"]} == {"Basildon Cemetery & Crematorium", "Quiet Cemetery"}
+            counts = {r["id"]:r["published_count"] for r in client.get("/api/v1/directory/services/categories").json()["items"]}
+            assert counts["crematorium"] == 2
+    finally:
+        app.dependency_overrides.pop(get_db, None); engine.dispose()

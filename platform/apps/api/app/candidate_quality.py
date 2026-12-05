@@ -160,7 +160,7 @@ def classify_service(
         "pet_cremation_service",
     }
     pet_name_signal = bool(re.search(
-        r"\b(?:pet|animal)\s+(?:funeral|funerals|cremation|cremations|burial|burials|cemetery|cemeteries)\b",
+        r"\b(?:pets?|animals?)\b.{0,40}\b(?:funeral|funerals|cremation|cremations|crematorium|crematoria|burial|burials|cemetery|cemeteries)\b",
         name_text,
     ))
     if basic_raw in pet_taxonomies or taxonomy_raw in pet_taxonomies or pet_name_signal:

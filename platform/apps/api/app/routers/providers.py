@@ -507,6 +507,22 @@ def _obvious_non_director_filter():
                     name == "funeral director insurance", name.in_(sorted(KNOWN_DIRECTORY_NAMES))))
 
 
+def _human_service_filter():
+    """Hide names with explicit animal cremation/burial signals from public results."""
+    name = func.lower(Branch.branch_name)
+    animal = or_(*(name.like(pattern) for pattern in ("% pet %", "pet %", "% pets %", "pets %", "% animal %", "animal %")))
+    disposition = or_(*(name.like(f"%{word}%") for word in ("cremat", "funeral", "burial", "cemeter")))
+    return not_(and_(animal, disposition))
+
+
+def _combined_cemetery_crematorium():
+    """A name explicitly containing both identifies a dual-service site."""
+    name = func.lower(Branch.branch_name)
+    burial = or_(name.like("%cemetery%"), name.like("%cemeteries%"))
+    cremation = or_(name.like("%crematorium%"), name.like("%crematoria%"))
+    return and_(burial, cremation, not_(name.like("%institute%")), not_(name.like("%association%")))
+
+
 def _service_source_policy():
     """Core places may be imported; other services require verified participation."""
     registered = exists().where(SourceObservation.branch_id == Branch.id,
@@ -527,12 +543,15 @@ def public_search(q: str = Query(min_length=2), limit: int = 50,
     if category == "online_memorial":
         raise HTTPException(422, "Online memorial services are not searched by location")
     query = db.query(Branch, Provider).join(Provider).filter(
-        Provider.status == "published", Branch.status == "published", _service_source_policy())
+        Provider.status == "published", Branch.status == "published", _service_source_policy(), _human_service_filter())
     if category == "woodland_burial":
         name = func.lower(Branch.branch_name)
         explicit_name = or_(*(name.like(f"%{term}%") for term in ("woodland burial", "woodlands burial", "woodland cemetery", "natural burial", "green burial")))
         query = query.filter(or_(Provider.provider_type == "woodland_burial",
                                  and_(Provider.provider_type == "cemetery", explicit_name)))
+    elif category == "crematorium":
+        query = query.filter(or_(Provider.provider_type == "crematorium",
+                                 and_(Provider.provider_type == "cemetery", _combined_cemetery_crematorium())))
     else:
         query = query.filter(Provider.provider_type == category)
     if category == "funeral_director":
@@ -593,14 +612,18 @@ def public_service_categories(db: Session = Depends(get_db)):
     # Use exactly the same visibility policy as directory search. Counts refer
     # to published branches, not all businesses or nationwide coverage.
     rows = (db.query(Provider.provider_type, func.count(Branch.id)).join(Branch)
-            .filter(Provider.status == "published", Branch.status == "published", _service_source_policy())
+            .filter(Provider.status == "published", Branch.status == "published", _service_source_policy(), _human_service_filter())
             .group_by(Provider.provider_type).all())
     counts = dict(rows)
     name = func.lower(Branch.branch_name)
     woodland_name = or_(*(name.like(f"%{term}%") for term in ("woodland burial", "woodlands burial", "woodland cemetery", "natural burial", "green burial")))
     woodland_cemeteries = (db.query(func.count(Branch.id)).join(Provider)
         .filter(Provider.status == "published", Branch.status == "published", _service_source_policy(),
-                Provider.provider_type == "cemetery", woodland_name).scalar() or 0)
+                Provider.provider_type == "cemetery", woodland_name, _human_service_filter()).scalar() or 0)
+    combined_count = (db.query(func.count(Branch.id)).join(Provider)
+        .filter(Provider.status == "published", Branch.status == "published", _service_source_policy(),
+                _human_service_filter(), Provider.provider_type == "cemetery", _combined_cemetery_crematorium()).scalar() or 0)
+    counts["crematorium"] = int(counts.get("crematorium", 0)) + combined_count
     counts["woodland_burial"] = int(counts.get("woodland_burial", 0)) + woodland_cemeteries
     return {"items": [{"id": key, "label": value, "search_scope": "online" if key == "online_memorial" else "local",
                        "published_count": int(counts.get(key, 0))} for key, value in SERVICE_CATEGORIES.items()]}
@@ -621,12 +644,13 @@ def public_online_services(limit: int = Query(50, ge=1, le=100), offset: int = Q
 @router.get("/directory/services/{branch_id}")
 def public_service(branch_id: int, db: Session = Depends(get_db)):
     row = (db.query(Branch, Provider).join(Provider).filter(Branch.id == branch_id,
-           Branch.status == "published", Provider.status == "published", Provider.provider_type.in_(SERVICE_CATEGORIES), _service_source_policy()).one_or_none())
+           Branch.status == "published", Provider.status == "published", Provider.provider_type.in_(SERVICE_CATEGORIES), _service_source_policy(), _human_service_filter()).one_or_none())
     if not row:
         raise HTTPException(404, "Published service not found")
     branch, provider = row
+    combined = provider.provider_type == "cemetery" and bool(re.search(r"\b(?:cemetery|cemeteries)\b", branch.branch_name, re.I)) and bool(re.search(r"\b(?:crematorium|crematoria)\b", branch.branch_name, re.I)) and not re.search(r"\b(?:institute|association)\b", branch.branch_name, re.I)
     return {**branch_dict(branch), "provider_name": provider.display_name or provider.trading_name,
-            "service_category": provider.provider_type, "category_label": SERVICE_CATEGORIES[provider.provider_type],
+            "service_category": provider.provider_type, "category_label": "Cemetery and crematorium" if combined else SERVICE_CATEGORIES[provider.provider_type],
             "listing_provenance": _listing_provenance(db, [branch.id]).get(branch.id),
             "location_review": _branch_location_reviews(db, [branch.id]).get(branch.id), "prices": _public_price_rows(db, provider, branch)}
 
@@ -635,7 +659,7 @@ def public_service(branch_id: int, db: Session = Depends(get_db)):
 def public_branch(branch_id: int, db: Session = Depends(get_db)):
     row = (db.query(Branch, Provider).join(Provider)
            .filter(Branch.id == branch_id, Branch.status == "published",
-                   Provider.status == "published", Provider.provider_type == "funeral_director", _obvious_non_director_filter())
+                   Provider.status == "published", Provider.provider_type == "funeral_director", _obvious_non_director_filter(), _human_service_filter())
            .one_or_none())
     if row is None:
         raise HTTPException(404, "Published funeral director branch not found")

@@ -19,3 +19,31 @@
 .support-page .support-guidance-grid article:target{background:#f1f8f1;border-color:#659c77}
 
 .support-checklist-back{display:inline-block;margin-bottom:20px;color:#376b4b;font-size:14px;font-weight:650;text-decoration:underline;text-underline-offset:4px}
+
+/* Group organisations by need, so the expanded list remains easy to browse. */
+.support-category-nav{display:flex;flex-wrap:wrap;gap:8px;margin:26px 0 12px}
+.support-category-nav a{padding:9px 13px;border:1px solid #d8e6dc;border-radius:999px;background:#fff;color:#285a40;font-size:13px;font-weight:650;text-decoration:none}
+.support-category-nav a:hover{background:#eaf3eb}
+.support-availability{color:#536b5c;font-size:14px;line-height:1.6}
+.support-group{padding-top:36px;scroll-margin-top:30px}
+.support-group-heading h3{margin:0;color:#203d31;font-size:23px;letter-spacing:-.025em}
+.support-group-heading p{margin:7px 0 0;color:#536b5c;line-height:1.6}
+.support-group .support-cards{margin-top:16px}
+.support-cards h4{margin:18px 0 6px;color:#203d31;font-size:18px}
+.support-cards .support-phone{margin:0 0 16px;color:#405e4c;font-size:14px}
+.support-cards .support-phone a{font-size:inherit}
+.support-cards .support-card-link{margin-top:auto;padding-top:8px}
+.support-group:target .support-group-heading{border-left:3px solid #659c77;padding-left:14px}
+@media(max-width:700px){.support-group{padding-top:30px}.support-category-nav{gap:7px}.support-category-nav a{font-size:12px}}
+
+/* A more compact welcome leaves space for support options. */
+.support-page .support-hero{padding:clamp(26px,3.5vw,44px)}
+.support-page .support-hero h1{max-width:760px;margin:12px 0;font-size:clamp(34px,3.6vw,50px);line-height:1.1}
+.support-page .support-hero>p:not(.directory-eyebrow){margin:10px 0;font-size:16px;line-height:1.6}
+.support-page .support-primary{margin-top:10px}
+
+/* Gently acknowledge interaction without distracting from the guidance. */
+.support-page .support-guidance-grid article,.support-page .support-cards article{transition:transform .2s ease,box-shadow .2s ease,border-color .2s ease}
+@media(hover:hover){.support-page .support-guidance-grid article:hover,.support-page .support-cards article:hover{transform:translateY(-3px);border-color:#bfd8c6;box-shadow:0 18px 40px rgba(32,69,46,.12),inset 0 1px rgba(255,255,255,.9)}}
+.support-page .support-guidance-grid article:focus-within,.support-page .support-cards article:focus-within{border-color:#86b594;box-shadow:0 14px 38px rgba(32,69,46,.12),inset 0 0 0 1px #86b594}
+@media(prefers-reduced-motion:reduce){.support-page .support-guidance-grid article,.support-page .support-cards article{transition:none}.support-page .support-guidance-grid article:hover,.support-page .support-cards article:hover{transform:none}}
