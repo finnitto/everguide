@@ -60,3 +60,7 @@ Tracked price reprocess run 132 queued 4,273 currently eligible linked candidate
 ## Active run recovery — 4 December 2026
 
 Import 131 stalled after a worker process was killed under memory pressure. An active-run watchdog now checks every ten minutes for runs with no completed batch or recovery event for 45 minutes; it resumes only when there are no recent processing claims, restores stale claims and records an audit event. This check operates independently of scheduled feed polling. On the local preview, worker concurrency is reduced to four per worker. The watchdog does not guarantee recovery from every infrastructure failure and requires the scheduler, workers and database to be running.
+
+## Publication queue and postcode diagnostics
+
+Automatic and manual publication runs now queue enrichment-approved candidates only; unresolved enrichment exceptions remain in the review queue. Initial unchecked publication placeholders, including the legacy automatic_publication_disabled label without a checked timestamp, are eligible for their first publication check. A real failed publication decision retains its evidence-based hold and retry policy. New postcode checks distinguish service unavailability (transient) from a successful response indicating a postcode was not found; both hold the listing. Legacy ambiguous outcomes retain their existing retry behaviour. A 20-postcode sample from run 137 resolved on a later check, consistent with a temporary failure but not proof of its cause.

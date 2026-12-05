@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 from app.candidate_quality import is_valid_uk_postcode
 
-TRANSIENT_PUBLICATION_REASONS = {"postcode_lookup_unavailable_or_not_found"}
+TRANSIENT_PUBLICATION_REASONS = {"postcode_lookup_unavailable_or_not_found", "postcode_lookup_unavailable"}
 PUBLICATION_RETRY_DELAY = timedelta(hours=6)
 PUBLICATION_MAX_ATTEMPTS = 4
 
@@ -30,6 +30,10 @@ def publication_retry_due(candidate, *, now=None):
     gate = dict((candidate.assessment or {}).get("publication_gate") or {})
     if gate.get("status") != "held":
         return True
+    # Initial enrichment creates a placeholder, not an actual publication
+    # decision. Older records used a misleading disabled label for this state.
+    if not gate.get("checked_at") and gate.get("reason") in {"awaiting_publication_check", "automatic_publication_disabled"}:
+        return True
     checked = _timestamp(gate.get("checked_at"))
     assessed = _timestamp(candidate.last_checked_at)
     if checked and assessed and assessed > checked:
@@ -42,7 +46,7 @@ def publication_retry_due(candidate, *, now=None):
     return checked is None or (now or datetime.now(timezone.utc)) >= checked + PUBLICATION_RETRY_DELAY
 
 
-def lookup_postcodes(postcodes: list[str], *, opener=None) -> dict[str, dict | None]:
+def lookup_postcodes(postcodes: list[str], *, opener=None, include_diagnostics=False) -> dict[str, dict | None]:
     """Look up at most 100 postcodes; failure leaves all results unknown."""
     normalized = list(dict.fromkeys(" ".join(str(p or "").upper().split()) for p in postcodes))
     normalized = [p for p in normalized if is_valid_uk_postcode(p)]
@@ -50,7 +54,7 @@ def lookup_postcodes(postcodes: list[str], *, opener=None) -> dict[str, dict | N
         raise ValueError("postcode lookup accepts at most 100 postcodes")
     if not normalized:
         return {}
-    results = {p: None for p in normalized}
+    results = {p: ({"_lookup_error": "unavailable"} if include_diagnostics else None) for p in normalized}
     request = urllib.request.Request(
         "https://api.postcodes.io/postcodes",
         data=json.dumps({"postcodes": normalized}).encode(),
@@ -66,8 +70,11 @@ def lookup_postcodes(postcodes: list[str], *, opener=None) -> dict[str, dict | N
             if not isinstance(item, dict):
                 continue
             query = " ".join(str(item.get("query") or "").upper().split())
-            if query in results and isinstance(item.get("result"), dict):
-                results[query] = item["result"]
+            if query in results:
+                if isinstance(item.get("result"), dict):
+                    results[query] = item["result"]
+                elif item.get("result") is None and "result" in item:
+                    results[query] = {"_lookup_error": "not_found"} if include_diagnostics else None
     except (urllib.error.URLError, TimeoutError, OSError, ValueError, TypeError):
         pass
     return results
@@ -83,6 +90,10 @@ def postcode_location_reason(raw: dict, postcode_result: dict | None) -> str | N
         return "invalid_or_missing_uk_postcode"
     if not postcode_result:
         return "postcode_lookup_unavailable_or_not_found"
+    if postcode_result.get("_lookup_error") == "unavailable":
+        return "postcode_lookup_unavailable"
+    if postcode_result.get("_lookup_error") == "not_found":
+        return "postcode_not_found"
     if postcode_result.get("country") != "England":
         return "postcode_outside_england"
     try:

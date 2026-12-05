@@ -757,6 +757,26 @@ def test_scheduled_import_queues_remaining_batches_and_finishes(monkeypatch):
     db.close(); engine.dispose()
 
 
+def test_publication_queue_excludes_unresolved_enrichment_exceptions(monkeypatch):
+    from app.routers import overture
+    from app.models import OvertureImportRun
+    engine, factory = _session_factory(); db = factory()
+    monkeypatch.setattr(overture.settings, "overture_auto_publish", True)
+    original_execute = db.execute
+    monkeypatch.setattr(db, "execute", lambda statement, *args, **kwargs:
+        None if "pg_advisory_xact_lock" in str(statement) else original_execute(statement, *args, **kwargs))
+    monkeypatch.setattr(overture.publish_overture_drafts, "delay", lambda run_id: type("Task", (), {"id": "test-task"})())
+    for gers, state in [("approved", "enrichment_approved"), ("exception", "exception_review")]:
+        db.add(OvertureCandidate(gers_id=gers, candidate_name=gers, raw_data={}, outcome=state, status=state,
+            assessment={"reasons": "overture_first_party_website_unavailable"} if state == "exception_review" else {"publication_gate": {"status": "held", "reason": "automatic_publication_disabled"}}))
+    db.commit()
+    result = overture.start_publication_run(retry_held=False, reviewer="test", db=db)
+    ids = db.get(OvertureImportRun, result["run_id"]).outcomes["_meta"]["candidate_ids"]
+    assert result["candidates_queued"] == 1
+    assert db.query(OvertureCandidate).filter(OvertureCandidate.id.in_(ids)).one().gers_id == "approved"
+    db.close(); engine.dispose()
+
+
 def test_watchdog_recovers_stale_claims_without_disturbing_active_runs(monkeypatch):
     from datetime import datetime, timedelta, timezone
     from app.models import OvertureImportRun

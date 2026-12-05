@@ -29,6 +29,15 @@ def test_bulk_lookup_matches_normalised_queries_and_fails_closed():
     assert lookup_postcodes(["RM17 5LS"], opener=lambda *_args, **_kwargs: io.BytesIO(b"[]")) == {"RM17 5LS": None}
 
 
+def test_lookup_diagnostics_distinguish_unavailable_from_not_found():
+    raw = {"postcode": "RM17 5LS"}
+    missing = lambda *_args, **_kwargs: io.BytesIO(b'{"status":200,"result":[{"query":"RM17 5LS","result":null}]}')
+    invalid = lambda *_args, **_kwargs: io.BytesIO(b'bad json')
+    assert postcode_location_reason(raw, lookup_postcodes(["RM17 5LS"], opener=missing, include_diagnostics=True)["RM17 5LS"]) == "postcode_not_found"
+    assert postcode_location_reason(raw, lookup_postcodes(["RM17 5LS"], opener=invalid, include_diagnostics=True)["RM17 5LS"]) == "postcode_lookup_unavailable"
+    assert lookup_postcodes(["RM17 5LS"], opener=invalid) == {"RM17 5LS": None}
+
+
 def test_publication_only_changes_the_selected_eligible_branch():
     events = []
     db = SimpleNamespace(add=events.append)
@@ -73,3 +82,9 @@ def test_scheduled_retry_skips_permanent_holds_and_bounds_transient_failures():
     assert not publication_retry_due(candidate, now=now + timedelta(days=1))
     candidate.last_checked_at = now + timedelta(minutes=1)
     assert publication_retry_due(candidate, now=now + timedelta(days=1))
+
+
+def test_initial_publication_placeholders_are_eligible_for_first_check():
+    for reason in ("awaiting_publication_check", "automatic_publication_disabled"):
+        candidate = SimpleNamespace(assessment={"publication_gate": {"status": "held", "reason": reason}}, last_checked_at=None)
+        assert publication_retry_due(candidate)

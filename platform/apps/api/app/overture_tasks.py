@@ -74,7 +74,7 @@ def publish_overture_drafts(self, run_id: int):
             # final assessment and write, including its linked records.
             db.execute(text("SELECT pg_advisory_xact_lock(196512031)"))
             candidates = db.query(OvertureCandidate).filter(OvertureCandidate.id.in_(batch)).order_by(OvertureCandidate.id).with_for_update().all()
-            postcode_results = lookup_postcodes([c.postcode for c in candidates])
+            postcode_results = lookup_postcodes([c.postcode for c in candidates], include_diagnostics=True)
             outcomes = dict(run.outcomes or {})
             for candidate in candidates:
                 provider = db.query(Provider).filter_by(id=candidate.provider_id).with_for_update().one_or_none()
@@ -1271,9 +1271,9 @@ def process_overture_candidates(self, run_id: int | None = None, limit: int = 20
                     assessment,
                     auto_approval_enabled=automatic_publication_allowed,
                     hold_reason=(
-                        "automatic_publication_disabled"
-                        if not automatic_publication_allowed
-                        else "first_party_identity_not_verified"
+                        "awaiting_publication_check"
+                        if settings.overture_auto_publish
+                        else "automatic_publication_disabled"
                     ),
                 )
                 if outcome == "auto_approved_eligible":

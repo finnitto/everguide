@@ -22,7 +22,7 @@ try:
     session.close()
     overture_tasks.SessionLocal = factory
     overture_tasks.settings.overture_auto_publish = True
-    overture_publication.lookup_postcodes = lambda postcodes: {"RM17 5LS": {"country": "England", "latitude": 51.48623748, "longitude": 0.32462973}}
+    overture_publication.lookup_postcodes = lambda postcodes, **kwargs: {"RM17 5LS": {"country": "England", "latitude": 51.48623748, "longitude": 0.32462973}}
     result = overture_tasks.publish_overture_drafts.run(run_id)
     session = factory()
     session.expire_all()

@@ -175,11 +175,9 @@ def start_publication_run(retry_held: bool = True, reviewer: str = Depends(requi
         if ((run.outcomes or {}).get("_meta") or {}).get("run_type") == "publication":
             return {"run_id": run.id, "status": run.status, "candidates_queued": run.records_received}
     candidates = db.query(OvertureCandidate).filter(
-        OvertureCandidate.outcome.in_(["enrichment_approved", "exception_review"]),
+        OvertureCandidate.outcome == "enrichment_approved",
         OvertureCandidate.status == OvertureCandidate.outcome).order_by(OvertureCandidate.id).all()
-    ids = [c.id for c in candidates if (retry_held or publication_retry_due(c)) and
-           (c.outcome == "enrichment_approved" or
-           set(filter(None, str((c.assessment or {}).get("reasons") or "").split(";"))) == {"overture_first_party_website_unavailable"})]
+    ids = [c.id for c in candidates if retry_held or publication_retry_due(c)]
     if not ids:
         return {"run_id": None, "status": "empty", "candidates_queued": 0}
     run = OvertureImportRun(status="queued", records_received=len(ids), records_processed=0,
