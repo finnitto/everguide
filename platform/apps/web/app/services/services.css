@@ -4,6 +4,10 @@
 .service-journeys-heading p { margin:0; max-width:27rem; color:#536b60; }
 .service-journeys-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:1rem; }
 .service-journey { min-width:0; padding:1.3rem; background:rgba(255,255,255,.83); border:1px solid rgba(30,79,56,.08); border-radius:1.2rem; box-shadow:0 8px 28px rgba(27,58,39,.045); }
+.service-journey { transition:border-color .2s ease, box-shadow .2s ease, transform .2s ease; }
+.service-journey.is-selected,.service-journey:focus-within { border-color:#82b596; box-shadow:0 12px 32px rgba(32,92,60,.13), inset 0 0 0 1px rgba(86,152,108,.15); }
+@media (hover:hover) { .service-journey:hover { transform:translateY(-3px); border-color:#9bc7a6; box-shadow:0 16px 36px rgba(32,92,60,.11); } }
+@media (prefers-reduced-motion:reduce) { .service-journey { transition:none; } .service-journey:hover { transform:none; } }
 .service-journey-header { display:flex; justify-content:space-between; align-items:flex-start; gap:.75rem; }
 .service-card-badge { padding:.34rem .62rem; border-radius:999px; background:#f0f3ef; color:#5b6d61; font-size:.7rem; font-weight:700; white-space:nowrap; }
 .service-journey-icon { display:grid; place-items:center; width:2.35rem; height:2.35rem; border-radius:.8rem; background:#e5f1e8; color:#356d4e; font-size:1.15rem; }
@@ -13,7 +17,10 @@
 .service-journey p { color:#536b60; line-height:1.5; margin:0 0 .9rem; font-size:.9rem; }
 .service-journey-choices { display:flex; gap:.45rem; flex-wrap:wrap; align-content:flex-start; align-items:flex-start; }
 .service-journey-choices button,.service-journey-choices a { font:inherit; font-size:.82rem; text-decoration:none; color:#225d42; background:#f4f8f3; border:1px solid #dce9de; border-radius:999px; padding:.4rem .7rem; max-width:100%; overflow-wrap:anywhere; cursor:pointer; }
+.service-journey-choices button:not(.service-choice-upcoming),.service-journey-choices a { color:#fff; background:#245b42; border-color:#245b42; font-weight:650; }
+.service-journey-choices button:not(.service-choice-upcoming):hover,.service-journey-choices a:hover { color:#fff; background:#173f2e; border-color:#173f2e; }
 .service-journey-choices .service-choice-upcoming { color:#5f7066; background:#f2f4f1; border-color:#e3e9e2; }
+.service-upcoming-icon { width:.85rem; height:.85rem; margin-left:.35rem; vertical-align:-.15rem; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
 .service-journey-choices .service-choice-upcoming:hover { color:#294d38; background:#e9efe9; }
 .service-journey-choices button:hover,.service-journey-choices a:hover { background:#e2efe4; border-color:#a8cdb1; }
 .service-journey-choices button:focus-visible,.service-journey-choices a:focus-visible { outline:3px solid #2f7651; outline-offset:2px; }
