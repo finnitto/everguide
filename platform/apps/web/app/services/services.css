@@ -2,6 +2,23 @@
 .service-journeys-heading { display:flex; align-items:end; justify-content:space-between; gap:1rem; margin-bottom:1rem; }
 .service-journeys-heading h2 { margin:0; font-size:clamp(1.4rem,2.5vw,2rem); }
 .service-journeys-heading p { margin:0; max-width:27rem; color:#536b60; }
+.service-primary { padding:clamp(1.2rem,2vw,1.7rem); border:1px solid rgba(255,255,255,.9); border-radius:1.3rem; background:rgba(255,255,255,.82); box-shadow:0 12px 36px rgba(27,58,39,.05); }
+.service-primary-heading { display:flex; align-items:center; gap:.85rem; }
+.service-primary-heading h3 { margin:0; color:#193f30; font-size:1.05rem; }
+.service-primary-heading p { margin:.3rem 0 0; color:#536b60; font-size:.88rem; }
+.service-primary-choices { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:.65rem; margin-top:1.25rem; }
+.service-primary-choices button,.service-primary-choices a { display:flex; align-items:center; justify-content:space-between; gap:.5rem; min-height:3.25rem; padding:.7rem .85rem; border:1px solid #dfebe0; border-radius:.8rem; background:#f7faf6; color:#20533b; font:inherit; font-size:.86rem; font-weight:650; text-decoration:none; text-align:left; cursor:pointer; }
+.service-primary-choices button:hover,.service-primary-choices a:hover { background:#eaf4eb; border-color:#b7d4bd; }
+.service-primary-choices button:focus-visible,.service-primary-choices a:focus-visible,.service-expanding summary:focus-visible { outline:3px solid #2f7651; outline-offset:3px; }
+.service-primary-choices span { color:#658d74; flex:none; }
+.service-expanding { margin-top:.85rem; padding:1rem 1.2rem; border:1px solid #e1eae0; border-radius:1rem; background:rgba(245,248,243,.7); }
+.service-expanding summary { display:flex; align-items:center; justify-content:space-between; gap:1rem; cursor:pointer; list-style:none; color:#315943; }
+.service-expanding summary::-webkit-details-marker { display:none; }
+.service-expanding summary strong,.service-expanding summary small { display:block; }
+.service-expanding summary small { margin-top:.25rem; color:#607a69; font-size:.78rem; }
+.service-expanding-toggle { display:grid; place-items:center; width:2rem; height:2rem; border-radius:50%; background:#fff; transition:transform .2s ease; }
+.service-expanding[open] .service-expanding-toggle { transform:rotate(180deg); }
+.service-expanding > p { margin:1rem 0 .8rem; color:#536b60; font-size:.88rem; line-height:1.5; }
 .service-journeys-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:1rem; }
 .service-journey { min-width:0; padding:1.3rem; background:rgba(255,255,255,.83); border:1px solid rgba(30,79,56,.08); border-radius:1.2rem; box-shadow:0 8px 28px rgba(27,58,39,.045); }
 .service-journey-icon { display:grid; place-items:center; width:2.35rem; height:2.35rem; border-radius:.8rem; background:#e5f1e8; color:#356d4e; font-size:1.15rem; }
@@ -26,7 +43,6 @@
 .service-search-note { display:flex; align-items:flex-start; gap:.65rem; color:#4b6657; font-size:.83rem; line-height:1.5; }
 .service-search-note span { display:grid; place-items:center; flex:none; width:1.15rem; height:1.15rem; margin-top:.05rem; border:1px solid #b9d3bf; border-radius:50%; color:#397052; font-size:.7rem; font-weight:700; }
 .service-search-note p { margin:0; }
-.service-coming-badge { display:inline-block; margin-left:.4rem; color:#5c7666; font-size:.67rem; font-weight:700; }
 .service-coming-soon { margin-top:1.35rem; padding:1.25rem; border-radius:1rem; background:#eef6ef; color:#315341; }
 .service-coming-soon h3 { margin:0 0 .4rem; font-size:1.1rem; color:#1c4734; }
 .service-coming-soon p { margin:0; line-height:1.55; }
@@ -39,8 +55,10 @@
 .service-widen-button { margin-top:.5rem; padding:.75rem 1rem; border:0; border-radius:.7rem; background:#205942; color:#fff; font:inherit; font-weight:700; cursor:pointer; }
 .service-widen-button:focus-visible, .service-coming-select select:focus-visible { outline:3px solid #2f7651; outline-offset:2px; }
 .service-questions li { margin:.45rem 0; line-height:1.55; }
-@media(max-width:900px) { .service-journeys-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
-@media(max-width:650px) { .service-journeys-grid { grid-template-columns:1fr; } .service-journeys-heading { display:block; } .service-journeys-heading p { margin-top:.4rem; } }
+@media(max-width:900px) { .service-journeys-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .service-primary-choices { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+@media(max-width:650px) { .service-journeys-grid { grid-template-columns:1fr; } .service-journeys-heading { display:block; } .service-journeys-heading p { margin-top:.4rem; } .service-primary-choices { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:360px) { .service-primary-choices { grid-template-columns:1fr; } }
+@media(prefers-reduced-motion:reduce) { .service-expanding-toggle { transition:none; } }
 
 /* Share the icon, heading, description and action rows between neighbouring
    cards, so action buttons start at the same height even when text wraps. */
