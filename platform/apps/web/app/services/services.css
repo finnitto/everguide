@@ -26,6 +26,18 @@
 .service-search-note { display:flex; align-items:flex-start; gap:.65rem; color:#4b6657; font-size:.83rem; line-height:1.5; }
 .service-search-note span { display:grid; place-items:center; flex:none; width:1.15rem; height:1.15rem; margin-top:.05rem; border:1px solid #b9d3bf; border-radius:50%; color:#397052; font-size:.7rem; font-weight:700; }
 .service-search-note p { margin:0; }
+.service-coming-badge { display:inline-block; margin-left:.4rem; color:#5c7666; font-size:.67rem; font-weight:700; }
+.service-coming-soon { margin-top:1.35rem; padding:1.25rem; border-radius:1rem; background:#eef6ef; color:#315341; }
+.service-coming-soon h3 { margin:0 0 .4rem; font-size:1.1rem; color:#1c4734; }
+.service-coming-soon p { margin:0; line-height:1.55; }
+.service-coming-select { display:flex; flex-wrap:wrap; align-items:center; gap:.6rem; margin-bottom:1.1rem; font-size:.83rem; font-weight:700; }
+.service-coming-select select { max-width:100%; border:1px solid #cce0d0; border-radius:.65rem; padding:.65rem .8rem; background:#fff; color:#244b38; font:inherit; }
+.service-coming-guidance { margin:1rem 0; font-size:.9rem; line-height:1.5; }
+.service-coming-guidance ul { margin:.4rem 0 0; padding-left:1.25rem; }
+.service-coming-soon a, .directory-welcome a { color:#195f41; font-weight:700; }
+.service-coming-soon > a { display:inline-block; margin-top:1rem; }
+.service-widen-button { margin-top:.5rem; padding:.75rem 1rem; border:0; border-radius:.7rem; background:#205942; color:#fff; font:inherit; font-weight:700; cursor:pointer; }
+.service-widen-button:focus-visible, .service-coming-select select:focus-visible { outline:3px solid #2f7651; outline-offset:2px; }
 .service-questions li { margin:.45rem 0; line-height:1.55; }
 @media(max-width:900px) { .service-journeys-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media(max-width:650px) { .service-journeys-grid { grid-template-columns:1fr; } .service-journeys-heading { display:block; } .service-journeys-heading p { margin-top:.4rem; } }

@@ -589,8 +589,21 @@ def public_search(q: str = Query(min_length=2), limit: int = 50,
 
 
 @router.get("/directory/services/categories")
-def public_service_categories():
-    return {"items": [{"id": key, "label": value, "search_scope": "online" if key == "online_memorial" else "local"} for key, value in SERVICE_CATEGORIES.items()]}
+def public_service_categories(db: Session = Depends(get_db)):
+    # Use exactly the same visibility policy as directory search. Counts refer
+    # to published branches, not all businesses or nationwide coverage.
+    rows = (db.query(Provider.provider_type, func.count(Branch.id)).join(Branch)
+            .filter(Provider.status == "published", Branch.status == "published", _service_source_policy())
+            .group_by(Provider.provider_type).all())
+    counts = dict(rows)
+    name = func.lower(Branch.branch_name)
+    woodland_name = or_(*(name.like(f"%{term}%") for term in ("woodland burial", "woodlands burial", "woodland cemetery", "natural burial", "green burial")))
+    woodland_cemeteries = (db.query(func.count(Branch.id)).join(Provider)
+        .filter(Provider.status == "published", Branch.status == "published", _service_source_policy(),
+                Provider.provider_type == "cemetery", woodland_name).scalar() or 0)
+    counts["woodland_burial"] = int(counts.get("woodland_burial", 0)) + woodland_cemeteries
+    return {"items": [{"id": key, "label": value, "search_scope": "online" if key == "online_memorial" else "local",
+                       "published_count": int(counts.get(key, 0))} for key, value in SERVICE_CATEGORIES.items()]}
 
 
 @router.get("/directory/services/online")
