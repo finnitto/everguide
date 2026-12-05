@@ -757,6 +757,34 @@ def test_scheduled_import_queues_remaining_batches_and_finishes(monkeypatch):
     db.close(); engine.dispose()
 
 
+def test_cancelled_run_does_not_process_redelivered_tasks(monkeypatch):
+    from app.models import OvertureImportRun
+    engine, factory = _session_factory(); monkeypatch.setattr(overture_tasks, "SessionLocal", factory)
+    db=factory();run=OvertureImportRun(status="cancelled");db.add(run);db.commit();run_id=run.id;db.close()
+    assert overture_tasks.process_overture_candidates.run(run_id,20)=={"status":"cancelled","run_id":run_id}
+    engine.dispose()
+
+
+def test_core_scope_excludes_related_categories_but_includes_burial_places():
+    for name,taxonomy,expected in [("A Funeral Directors","funeral_service",True),
+        ("Woodland Burial Ground","cemetery",True),("A Florist","florist",False),
+        ("A Celebrant","funeral_service",False),("A Memorial Mason","funeral_service",False)]:
+        c=OvertureCandidate(candidate_name=name,raw_data={"name":name,"taxonomy_primary":taxonomy})
+        assert overture_tasks._core_overture_candidate(c) is expected
+
+
+def test_scheduled_import_skips_registration_only_categories(monkeypatch):
+    from app.models import OvertureImportRun
+    engine,factory=_session_factory();monkeypatch.setattr(overture_tasks,"SessionLocal",factory)
+    monkeypatch.setattr(overture_tasks.settings,"overture_auto_process",False)
+    db=factory();run=OvertureImportRun(status="queued",outcomes={"_meta":{"ingestion_method":"scheduled_parquet"}});db.add(run);db.commit();run_id=run.id;db.close()
+    records=[{**_candidate_row(),"gers_id":"core-director"},
+        {**_candidate_row(),"gers_id":"related-florist","name":"Example Florist","taxonomy_primary":"florist"}]
+    result=overture_tasks.import_overture_records.run(run_id,records,"2026-11-18.0")
+    assert result["imported"]==1
+    db=factory();assert {c.gers_id for c in db.query(OvertureCandidate).all()}=={"core-director"};db.close();engine.dispose()
+
+
 def test_publication_queue_excludes_unresolved_enrichment_exceptions(monkeypatch):
     from app.routers import overture
     from app.models import OvertureImportRun
@@ -767,7 +795,7 @@ def test_publication_queue_excludes_unresolved_enrichment_exceptions(monkeypatch
         None if "pg_advisory_xact_lock" in str(statement) else original_execute(statement, *args, **kwargs))
     monkeypatch.setattr(overture.publish_overture_drafts, "delay", lambda run_id: type("Task", (), {"id": "test-task"})())
     for gers, state in [("approved", "enrichment_approved"), ("exception", "exception_review")]:
-        db.add(OvertureCandidate(gers_id=gers, candidate_name=gers, raw_data={}, outcome=state, status=state,
+        db.add(OvertureCandidate(gers_id=gers, candidate_name=gers, raw_data=_candidate_row(), outcome=state, status=state,
             assessment={"reasons": "overture_first_party_website_unavailable"} if state == "exception_review" else {"publication_gate": {"status": "held", "reason": "automatic_publication_disabled"}}))
     db.commit()
     result = overture.start_publication_run(retry_held=False, reviewer="test", db=db)
@@ -925,7 +953,7 @@ def test_related_pilot_publication_is_scoped_and_holds_unconfirmed_type(monkeypa
         provider_id=provider.id, branch_id=branch.id, first_party_evidence={"point_in_scope":True, "page_title":"Test Florist"})
     db.add(candidate); db.commit()
     postcodes = {"RM18 7QX": {"country":"England", "latitude":1.0, "longitude":1.0}}
-    assert overture._publication_decision(db, candidate, postcodes)["eligible"]
+    assert "registration_only_service" in overture._publication_decision(db, candidate, postcodes)["reasons"]
     duplicate = OvertureCandidate(gers_id="gers-pilot-duplicate",candidate_name="Test Florist",postcode="rm187qx",raw_data=raw,outcome="exception_review",status="exception_review")
     db.add(duplicate);db.commit()
     assert "pilot_possible_duplicate_needs_review" in overture._publication_decision(db, candidate, postcodes)["reasons"]
@@ -958,7 +986,7 @@ def test_pilot_accepts_only_matching_structured_type_name_and_postcode(monkeypat
     evidence = {"point_in_scope":True,"page_title":"Welcome", "related_business_evidence":[{"source":"schema_org","name":"Petal House","postcode":"RM18 7QX","categories":["florist"]}]}
     c = OvertureCandidate(gers_id="gers-structured",candidate_name="Petal House",postcode="RM18 7QX",raw_data=raw,outcome="enrichment_approved",status="enrichment_approved",last_import_run_id=run.id,provider_id=provider.id,branch_id=branch.id,first_party_evidence=evidence)
     db.add(c); db.commit(); pc={"RM18 7QX":{"country":"England","latitude":1.0,"longitude":1.0}}
-    assert overture._publication_decision(db,c,pc)["eligible"]
+    assert "registration_only_service" in overture._publication_decision(db,c,pc)["reasons"]
     c.first_party_evidence = {**evidence,"related_business_evidence":[{**evidence["related_business_evidence"][0],"postcode":"RM18 8AA"}]}
     assert "pilot_website_identity_needs_review" in overture._publication_decision(db,c,pc)["reasons"]
     db.close();engine.dispose()

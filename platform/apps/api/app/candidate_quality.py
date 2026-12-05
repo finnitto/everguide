@@ -75,6 +75,11 @@ OVERTURE_IMPORT_SERVICE_TYPES = {
     **{kind: kind for kind in OVERTURE_RELATED_TAXONOMIES.values()},
 }
 
+# Other categories remain available through verified business registration.
+OVERTURE_CORE_SERVICE_CLASSES = frozenset({
+    "funeral_director_candidate", "direct_cremation_provider", "cemetery", "crematorium",
+})
+
 THURROCK_OUTWARD_CODES = {
     "RM15", "RM16", "RM17", "RM18", "RM19", "RM20", "SS17",
 }

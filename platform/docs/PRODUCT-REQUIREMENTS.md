@@ -36,3 +36,7 @@ Optional subscriptions may fund useful business tools after a pilot demonstrates
 | Production readiness | Security, accessibility, privacy, retention, observability, backup/restore, deployment and support. | Operational and product owners approve a tested production plan. A temporary public link is not production hosting. |
 
 See [technical requirements](TECHNICAL-REQUIREMENTS.md), [development handover](DEVELOPMENT-HANDOVER.md) and [related-services pilot](RELATED-SERVICES-PILOT.md) for implementation and snapshot details.
+
+## Source policy — 5 December 2026
+
+Overture intake, automatic assessment and publication focus on funeral directors, direct cremation providers, cemeteries, crematoria and natural or woodland burial grounds. Florists, celebrants, musicians, memorial providers, caterers, printers and all other related services participate through verified business registration or verified claims. Existing source records and access grants are retained. Public related-service searches require an accepted registration or verified branch claim; the directory may be incomplete. Do not imply Overture provides full coverage or endorsement.

@@ -65,3 +65,7 @@ Milestones can overlap once their dependencies are met. Product owner decisions 
 ### Runtime update — 4 December 2026
 
 The local preview has enabled the Overture feed and related-service discovery. A forced England-wide scan was submitted and price reprocess run 132 queued 4,273 currently eligible linked candidates. These operations are asynchronous; check the run records for completion and outcomes. National related-service publication uses the pilot identity, category and duplicate checks. The 61 classification differences remain outstanding.
+
+## Source-policy update — 5 December 2026
+
+The active Overture scope is funeral directors, direct cremation, cemeteries, crematoria and natural burial grounds. Related services require accepted business registration or verified branch access for public visibility. Existing Overture observations, candidates, published-status records and verified claims are retained. Run 156 was cancelled after a clean worker shutdown; five residual claims were restored and the cancellation was audited. Redelivered tasks for a cancelled run exit without processing. Search and service-detail endpoints apply the same source policy.

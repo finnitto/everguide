@@ -46,7 +46,8 @@ WHERE bbox.xmin <= ? AND bbox.xmax >= ?
   AND bbox.ymin <= ? AND bbox.ymax >= ?
   AND (
     lower(coalesce(taxonomy.primary, '')) LIKE '%funeral%'
-    OR regexp_matches(lower(coalesce(names.primary, '')), '(funeral|undertaker|undertaking|mortuary|cremation|burial)')
+    OR lower(coalesce(taxonomy.primary, '')) IN ('cemetery', 'crematorium', 'crematory')
+    OR regexp_matches(lower(coalesce(names.primary, '')), '(funeral|undertaker|undertaking|mortuary|cremation|crematorium|crematoria|cemetery|cemeteries|burial)')
   )
 """
 

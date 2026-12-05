@@ -20,7 +20,7 @@ from app.overture_tasks import (
     process_overture_candidates, _is_non_first_party_url, _normalised_assessment_row,
     _overture_website_urls,
     _overture_identity_collision_flags, _existing_provider_match,
-    publish_overture_drafts, _uses_related_classification,
+    publish_overture_drafts, _uses_related_classification, _core_overture_candidate,
 )
 from app.candidate_quality import OVERTURE_IMPORT_SERVICE_TYPES, classify_service, normalise_identity_name
 from app.overture_feed import poll_latest_overture_release
@@ -101,6 +101,8 @@ def _publication_decisions(db, candidates, postcodes):
             location_conflict=coordinate_conflict, existing_provider_conflict=existing_conflict,
         )
         reasons = [r for r in assessment.get("reasons", "").split(";") if r]
+        if not _core_overture_candidate(candidate):
+            reasons.append("registration_only_service")
         # Apply the same first-party category and identity checks to related
         # services imported across England as to the original bounded pilot.
         if related_pilot or assessment.get("service_class") in set(OVERTURE_RELATED_TAXONOMIES.values()):
@@ -177,7 +179,7 @@ def start_publication_run(retry_held: bool = True, reviewer: str = Depends(requi
     candidates = db.query(OvertureCandidate).filter(
         OvertureCandidate.outcome == "enrichment_approved",
         OvertureCandidate.status == OvertureCandidate.outcome).order_by(OvertureCandidate.id).all()
-    ids = [c.id for c in candidates if retry_held or publication_retry_due(c)]
+    ids = [c.id for c in candidates if _core_overture_candidate(c) and (retry_held or publication_retry_due(c))]
     if not ids:
         return {"run_id": None, "status": "empty", "candidates_queued": 0}
     run = OvertureImportRun(status="queued", records_received=len(ids), records_processed=0,
@@ -333,6 +335,8 @@ def queue_overture_processing(reviewer: str = Depends(require_identity_reviewer)
     terminal_price_states = {"completed", "no_prices_found", "blocked"}
     selected = []
     for candidate in candidates:
+        if not _core_overture_candidate(candidate):
+            continue
         if candidate.outcome == "awaiting_enrichment":
             selected.append(candidate)
             continue

@@ -16,6 +16,23 @@ from app.identity_review_auth import require_identity_reviewer
 from app.overture_classification_audit import classification_impact
 
 
+def test_related_services_require_verified_registration_or_claim():
+    from app.models import SourceObservation, BusinessAccount, BusinessListingAccess
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine); db = sessionmaker(bind=engine)()
+    branches = {}
+    for name, kind in [("Unclaimed", "florist"), ("Registered", "florist"), ("Claimed", "florist"), ("Cemetery", "cemetery")]:
+        provider = Provider(trading_name=name, provider_type=kind, status="published")
+        branch = Branch(branch_name=name, address_line_1="1 High Street", town_city="Grays", postcode="RM17 5LS", status="published"); provider.branches=[branch]
+        db.add(provider); db.flush(); branches[name]=branch
+    db.add(SourceObservation(branch_id=branches["Registered"].id,source_type="business_registration",source_name="Registration",review_status="accepted"))
+    account=BusinessAccount(email="owner@example.com",password_hash="hash"); db.add(account);db.flush()
+    db.add(BusinessListingAccess(account_id=account.id,branch_id=branches["Claimed"].id,granted_by="reviewer"));db.commit()
+    names={b.branch_name for b in db.query(Branch).join(Provider).filter(providers._service_source_policy()).all()}
+    assert names=={"Registered","Claimed","Cemetery"}
+    db.close();engine.dispose()
+
+
 def test_graveyards_and_funeral_director_insurance_are_not_directors():
     assert classify_service(name="Crossbones Graveyard & Garden of Remembrance", taxonomy_primary="funeral_service") == "cemetery"
     assert classify_service(name="Funeral Director Insurance", taxonomy_primary="insurance_agency") == "insurance_service"

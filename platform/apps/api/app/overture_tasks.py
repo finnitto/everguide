@@ -36,7 +36,7 @@ from app.models import (
 from app.overture_approval import assess_overture_candidate
 from app.candidate_quality import (
     DIRECTORY_DOMAINS, OVERTURE_IMPORT_SERVICE_TYPES, classify_service, normalise_identity_name, normalise_phone,
-    normalise_postcode, website_domain,
+    normalise_postcode, website_domain, OVERTURE_CORE_SERVICE_CLASSES,
 )
 from app.website_checks import verify_candidate
 from app.pricing_enrichment import (
@@ -659,6 +659,14 @@ def _overture_candidate_service_class(candidate):
     )
 
 
+def _core_overture_candidate(candidate):
+    row = _normalised_assessment_row(dict(candidate.raw_data or {}))
+    kind = classify_service(name=row.get("name") or candidate.candidate_name,
+        basic_category=row.get("basic_category"), taxonomy_primary=row.get("taxonomy_primary"),
+        website="", description=row.get("description", ""), include_related=True)
+    return kind in OVERTURE_CORE_SERVICE_CLASSES
+
+
 def _overture_coordinate(raw):
     try:
         longitude = float(raw.get("longitude"))
@@ -988,6 +996,12 @@ def import_overture_records(self, run_id: int, records: list[dict], source_relea
             name = str(raw.get("name") or "").strip()
             if not gers_id or not name:
                 continue
+            if ingestion_method == "scheduled_parquet":
+                row = _normalised_assessment_row(raw)
+                kind = classify_service(name=row.get("name"), basic_category=row.get("basic_category"),
+                    taxonomy_primary=row.get("taxonomy_primary"), website="", description=row.get("description", ""), include_related=True)
+                if kind in set(OVERTURE_IMPORT_SERVICE_TYPES) - OVERTURE_CORE_SERVICE_CLASSES:
+                    continue
             incoming_release = str(source_release or raw.get("version") or "")[:80] or None
             candidate = db.query(OvertureCandidate).filter(OvertureCandidate.gers_id == gers_id).first()
             if candidate is None:
@@ -1066,6 +1080,9 @@ def import_overture_records(self, run_id: int, records: list[dict], source_relea
 def process_overture_candidates(self, run_id: int | None = None, limit: int = 20, candidate_id: int | None = None):
     db = SessionLocal()
     run = db.get(OvertureImportRun, run_id) if run_id else None
+    if run and run.status == "cancelled":
+        db.close()
+        return {"status": "cancelled", "run_id": run_id}
     run_metadata = dict(((run.outcomes or {}).get("_meta") or {})) if run else {}
     enrichment_retry_run = run_metadata.get("run_type") == "enrichment_retry"
     retry_candidate_ids = [int(value) for value in (run_metadata.get("candidate_ids") or [])] if enrichment_retry_run else []

@@ -8,11 +8,11 @@ import urllib.request
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, HttpUrl
-from sqlalchemy import case, or_, func, and_, not_
+from sqlalchemy import case, or_, func, and_, not_, exists
 from sqlalchemy.orm import Session, joinedload
 from app.database import get_db
 from app.identity_review_auth import require_identity_reviewer
-from app.models import Provider, Branch, SourceObservation, AuditEvent, OvertureCandidate, PricingEvidence, SourcePermission
+from app.models import Provider, Branch, SourceObservation, AuditEvent, OvertureCandidate, PricingEvidence, SourcePermission, BusinessListingAccess
 from app.pricing_enrichment import (
     queue_overture_candidate_for_pricing,
     dispatch_queued_price_enrichment, PRICE_PARSER_VERSION, SAFE_PDF_PARSER_VERSIONS,
@@ -507,6 +507,15 @@ def _obvious_non_director_filter():
                     name == "funeral director insurance", name.in_(sorted(KNOWN_DIRECTORY_NAMES))))
 
 
+def _service_source_policy():
+    """Core places may be imported; other services require verified participation."""
+    registered = exists().where(SourceObservation.branch_id == Branch.id,
+        SourceObservation.source_type == "business_registration", SourceObservation.review_status == "accepted")
+    claimed = exists().where(BusinessListingAccess.branch_id == Branch.id)
+    return or_(Provider.provider_type.in_(("funeral_director", "direct_cremation", "cemetery", "crematorium", "woodland_burial")),
+               registered, claimed)
+
+
 @router.get("/directory/search")
 def public_search(q: str = Query(min_length=2), limit: int = 50,
                   offset: int = 0, radius_miles: float | None = None,
@@ -518,7 +527,7 @@ def public_search(q: str = Query(min_length=2), limit: int = 50,
     if category == "online_memorial":
         raise HTTPException(422, "Online memorial services are not searched by location")
     query = db.query(Branch, Provider).join(Provider).filter(
-        Provider.status == "published", Branch.status == "published")
+        Provider.status == "published", Branch.status == "published", _service_source_policy())
     if category == "woodland_burial":
         name = func.lower(Branch.branch_name)
         explicit_name = or_(*(name.like(f"%{term}%") for term in ("woodland burial", "woodlands burial", "woodland cemetery", "natural burial", "green burial")))
@@ -587,7 +596,7 @@ def public_service_categories():
 @router.get("/directory/services/online")
 def public_online_services(limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0), db: Session = Depends(get_db)):
     query = (db.query(Branch, Provider).join(Provider).filter(Branch.status == "published", Provider.status == "published",
-             Provider.provider_type == "online_memorial"))
+             Provider.provider_type == "online_memorial", _service_source_policy()))
     total = query.count()
     rows = query.order_by(Provider.trading_name, Branch.id).offset(offset).limit(limit).all()
     provenance = _listing_provenance(db, [branch.id for branch, _ in rows])
@@ -599,7 +608,7 @@ def public_online_services(limit: int = Query(50, ge=1, le=100), offset: int = Q
 @router.get("/directory/services/{branch_id}")
 def public_service(branch_id: int, db: Session = Depends(get_db)):
     row = (db.query(Branch, Provider).join(Provider).filter(Branch.id == branch_id,
-           Branch.status == "published", Provider.status == "published", Provider.provider_type.in_(SERVICE_CATEGORIES)).one_or_none())
+           Branch.status == "published", Provider.status == "published", Provider.provider_type.in_(SERVICE_CATEGORIES), _service_source_policy()).one_or_none())
     if not row:
         raise HTTPException(404, "Published service not found")
     branch, provider = row
