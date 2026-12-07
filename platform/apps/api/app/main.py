@@ -15,7 +15,7 @@ from app.routers.enrichment import router as enrichment_router
 from app.routers.provider_access import router as provider_access_router
 
 app = FastAPI(title=settings.app_name, version=settings.app_version, description="Everguide directory and provider management API")
-app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(CORSMiddleware, allow_origins=[origin.strip() for origin in settings.cors_allowed_origins.split(",") if origin.strip()], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 app.include_router(directory_router)
 app.include_router(companies_house_router)
 app.include_router(company_websites_router)

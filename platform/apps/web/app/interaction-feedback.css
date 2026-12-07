@@ -1,0 +1,31 @@
+/* Consistent interaction feedback for controls without changing their meaning. */
+:where(a, button, summary, select, input, textarea):focus-visible {
+  outline: 3px solid #4f9470;
+  outline-offset: 3px;
+}
+:where(button:not(:disabled), summary, a[href], select:not(:disabled)) {
+  transition: color .18s ease, background-color .18s ease, border-color .18s ease, box-shadow .18s ease, transform .18s ease, filter .18s ease;
+}
+@media (hover: hover) {
+  :where(button:not(:disabled), summary, select:not(:disabled)):hover {
+    filter: brightness(.96);
+  }
+  :where(button:not(:disabled)):hover { transform: translateY(-1px); }
+  :where(a[href]):hover { text-decoration-thickness: 2px; text-underline-offset: 4px; }
+  :where(.guide-stage-link, .local-area-link):hover {
+    transform: translateY(-3px);
+    box-shadow: 0 16px 36px rgba(32, 92, 60, .12);
+  }
+  :where(.modern-admin, .modern-pricing) :where(button:not(:disabled), a[href]):hover {
+    filter: brightness(.94);
+  }
+}
+:where(button:not(:disabled), a[href]):active { transform: translateY(0); }
+:where(button:disabled, select:disabled) { cursor: not-allowed; }
+@media (prefers-reduced-motion: reduce) {
+  :where(a, button, summary, select, input, textarea) { transition: none !important; }
+  :where(button:not(:disabled), .guide-stage-link, .local-area-link):hover { transform: none; }
+}
+@media (forced-colors: active) {
+  :where(a, button, summary, select, input, textarea):focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+}

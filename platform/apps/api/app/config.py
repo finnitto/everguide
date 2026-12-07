@@ -5,6 +5,8 @@ class Settings(BaseSettings):
     app_name: str = "Everguide"
     app_env: str = "development"
     app_version: str = "2.8.0"
+    # Comma-separated browser origins; the local defaults remain unchanged.
+    cors_allowed_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     database_url: str = "postgresql+psycopg://everguide:change-this-local-password@db:5432/everguide"
     redis_url: str = "redis://redis:6379/0"
     celery_broker_url: str = "redis://redis:6379/1"

@@ -9,6 +9,7 @@ import "./home-refinement.css";
 import "./focus-treatment.css";
 import "./portal-refresh.css";
 import "./glass-surface.css";
+import "./interaction-feedback.css";
 
 export const metadata: Metadata = {
   metadataBase: new URL(publicSiteUrl),
