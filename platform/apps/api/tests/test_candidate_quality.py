@@ -195,3 +195,9 @@ def test_funeral_directors_that_offer_cremation_or_funeral_plans_remain_in_scope
 def test_pet_crematorium_names_are_not_human_crematoria():
     for name in ("Essex Pet Crematorium", "Suffolk Pet & Horse Crematorium", "Pets Country Crematorium"):
         assert classify_service(name=name, taxonomy_primary="crematorium") == "pet_service"
+
+
+def test_non_director_care_florist_and_chapel_are_not_funeral_directors():
+    for name in ("Crossroads Care Staffordshire", "Funeral Flowers In Cheltenham", "Countess of Huntingdon's Chapel"):
+        assert classify_service(name=name, taxonomy_primary="funeral_service") == "likely_irrelevant"
+    assert classify_service(name="Chapel Funeral Directors", taxonomy_primary="funeral_service") == "funeral_director_candidate"

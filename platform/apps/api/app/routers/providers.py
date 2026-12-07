@@ -504,6 +504,8 @@ def _obvious_non_director_filter():
     explicit_director = or_(name.like("%funeral director%"), name.like("%funeral service%"),
                             name.like("%funeral care%"), name.like("%funeralcare%"), name.like("%undertaker%"))
     return not_(or_(and_(name.like("%graveyard%"), not_(explicit_director)),
+                    and_(name.like("%funeral flowers%"), not_(explicit_director)),
+                    name.in_(["crossroads care staffordshire", "countess of huntingdon's chapel"]),
                     name == "funeral director insurance", name.in_(sorted(KNOWN_DIRECTORY_NAMES))))
 
 
@@ -521,6 +523,14 @@ def _combined_cemetery_crematorium():
     burial = or_(name.like("%cemetery%"), name.like("%cemeteries%"))
     cremation = or_(name.like("%crematorium%"), name.like("%crematoria%"))
     return and_(burial, cremation, not_(name.like("%institute%")), not_(name.like("%association%")))
+
+
+def _verified_woodland_burial():
+    """Recognise separately reviewed service evidence without guessing from a place name."""
+    return exists().where(SourceObservation.branch_id == Branch.id,
+                          SourceObservation.source_type == "verified_woodland_burial",
+                          SourceObservation.review_status == "accepted",
+                          SourceObservation.source_url.is_not(None))
 
 
 def _service_source_policy():
@@ -548,7 +558,7 @@ def public_search(q: str = Query(min_length=2), limit: int = 50,
         name = func.lower(Branch.branch_name)
         explicit_name = or_(*(name.like(f"%{term}%") for term in ("woodland burial", "woodlands burial", "woodland cemetery", "natural burial", "green burial")))
         query = query.filter(or_(Provider.provider_type == "woodland_burial",
-                                 and_(Provider.provider_type == "cemetery", explicit_name)))
+                                 and_(Provider.provider_type == "cemetery", or_(explicit_name, _verified_woodland_burial()))))
     elif category == "crematorium":
         query = query.filter(or_(Provider.provider_type == "crematorium",
                                  and_(Provider.provider_type == "cemetery", _combined_cemetery_crematorium())))
@@ -619,7 +629,7 @@ def public_service_categories(db: Session = Depends(get_db)):
     woodland_name = or_(*(name.like(f"%{term}%") for term in ("woodland burial", "woodlands burial", "woodland cemetery", "natural burial", "green burial")))
     woodland_cemeteries = (db.query(func.count(Branch.id)).join(Provider)
         .filter(Provider.status == "published", Branch.status == "published", _service_source_policy(),
-                Provider.provider_type == "cemetery", woodland_name, _human_service_filter()).scalar() or 0)
+                Provider.provider_type == "cemetery", or_(woodland_name, _verified_woodland_burial()), _human_service_filter()).scalar() or 0)
     combined_count = (db.query(func.count(Branch.id)).join(Provider)
         .filter(Provider.status == "published", Branch.status == "published", _service_source_policy(),
                 _human_service_filter(), Provider.provider_type == "cemetery", _combined_cemetery_crematorium()).scalar() or 0)

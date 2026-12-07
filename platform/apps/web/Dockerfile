@@ -19,11 +19,14 @@ FROM node:24-alpine AS builder
 WORKDIR /app
 COPY --from=dependencies /app/node_modules ./node_modules
 COPY . .
-ENV NEXT_TELEMETRY_DISABLED=1
+ARG WAYLANTA_SEARCH_INDEXING=false
+ENV NEXT_TELEMETRY_DISABLED=1 WAYLANTA_SEARCH_INDEXING=${WAYLANTA_SEARCH_INDEXING}
 RUN npm run build
 
 FROM node:24-alpine AS runner
 WORKDIR /app
+ARG WAYLANTA_SEARCH_INDEXING=false
+ENV WAYLANTA_SEARCH_INDEXING=${WAYLANTA_SEARCH_INDEXING}
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 # Next standalone server uses HOSTNAME; Docker otherwise injects the container ID.

@@ -1,14 +1,32 @@
-"use client";
-import Link from "next/link";
-import ServicePrices, {type ServicePrice} from "../ServicePrices";
-import {categoryQuestions} from "../journeyGroups";
-import "../services.css";
-import {useParams} from "next/navigation";
-import {useEffect,useState} from "react";
-import PublicNav from "../../PublicNav";
-import LocationType, {type LocationReview} from "../../search/LocationType";
-import ListingTrust, {type ListingProvenance} from "../../search/ListingTrust";
+import type { Metadata } from "next";
+import { notFound } from "next/navigation";
+import ProfileClient from "./ProfileClient";
+import { canonical, searchIndexingEnabled } from "../../seo";
 
-const API=process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
-type Service={prices?:ServicePrice[];service_category:string;branch_name:string;provider_name:string;category_label:string;address_line_1:string;address_line_2?:string;town_city:string;postcode:string;telephone?:string;email?:string;website?:string;location_review?:LocationReview;listing_provenance?:ListingProvenance};
-export default function ServiceProfile(){const {id}=useParams<{id:string}>();const [item,setItem]=useState<Service|null>(null);const [error,setError]=useState("");useEffect(()=>{let cancelled=false;fetch(`${API}/api/v1/directory/services/${encodeURIComponent(id)}`).then(r=>{if(!r.ok)throw new Error("This listing is unavailable.");return r.json();}).then(data=>{if(!cancelled)setItem(data);}).catch(e=>{if(!cancelled)setError(e.message);});return()=>{cancelled=true;};},[id]);return <main className="directory-page profile-page"><PublicNav current="services"/><section className="directory-shell profile-shell"><Link className="profile-back" href="/services">← Back to local services</Link>{error?<p role="alert">{error}</p>:!item?<p>Loading…</p>:<><div className="profile-hero"><p className="directory-eyebrow">{item.category_label}</p><h1>{item.branch_name}</h1><p>{item.provider_name}</p></div><section className="listing-card"><h2>{item.service_category==="online_memorial"?"Website and contact":"Location and contact"}</h2>{item.service_category!=="online_memorial"&&<><LocationType review={item.location_review} branchLabel="Service location"/><p>{[item.address_line_1,item.address_line_2,item.town_city,item.postcode].filter(Boolean).join(", ")}</p></>}<div className="listing-actions">{item.telephone&&<a href={`tel:${item.telephone}`}>Call {item.telephone}</a>}{item.email&&<a href={`mailto:${item.email}`}>Email provider</a>}{item.website&&<a href={item.website} target="_blank" rel="noreferrer">Visit website ↗</a>}</div></section>{!!item.prices?.length&&<section className="listing-card"><h2>Prices</h2><ServicePrices prices={item.prices}/></section>}{categoryQuestions[item.service_category]&&<section className="listing-card"><h2>Questions you may want to ask</h2><p>Details vary between providers. Choose what matters to you.</p><ul className="service-questions">{categoryQuestions[item.service_category].map(question=><li key={question}>{question}</li>)}</ul>{item.service_category==="repatriation"&&<a href="https://www.gov.uk/guidance/what-to-do-when-someone-dies-abroad" target="_blank" rel="noreferrer">What to do when someone dies abroad · GOV.UK ↗<span className="sr-only"> (opens in a new tab)</span></a>}</section>}<section className="listing-card"><h2>About this information</h2><p>Contact the organisation to confirm its services, availability and current costs. Information such as coverage, accessibility and operator details is shown only when available.</p><ListingTrust provenance={item.listing_provenance} showPriceNote={false}/></section><p><Link href={`/business?branch=${encodeURIComponent(id)}`}>Is this your business? Request access to this listing →</Link></p></>}</section></main>;}
+type Props = { params: Promise<{ id: string }> };
+type Listing = { branch_name: string; town_city?: string; postcode?: string; provider_name?: string };
+const internalApi = process.env.DIRECTORY_INTERNAL_API_URL || "http://api:8000";
+async function getListing(id: string): Promise<{ listing: Listing | null; missing: boolean }> {
+  if (!/^[1-9]\d*$/.test(id)) return { listing: null, missing: true };
+  try {
+    const response = await fetch(`${internalApi}/api/v1/directory/services/${id}`, { cache: "no-store", signal: AbortSignal.timeout(5000) });
+    if (response.status === 404) return { listing: null, missing: true };
+    if (!response.ok) return { listing: null, missing: false };
+    return { listing: await response.json(), missing: false };
+  } catch { return { listing: null, missing: false }; }
+}
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const { id } = await params;
+  const { listing } = await getListing(id);
+  if (!listing) return { title: "Service and place listing | Waylanta", robots: { index: false, follow: false } };
+  const place = [listing.town_city, listing.postcode].filter(Boolean).join(", ");
+  return { title: `${listing.branch_name}${place ? `, ${place}` : ""} | Waylanta`,
+    description: `Contact details and available information for ${listing.branch_name}${place ? ` in ${place}` : ""}. Check services and prices with the provider.`,
+    alternates: canonical(`/services/${id}`), robots: { index: searchIndexingEnabled, follow: searchIndexingEnabled } };
+}
+export default async function Page({ params }: Props) {
+  const { id } = await params;
+  const { listing, missing } = await getListing(id);
+  if (missing) notFound();
+  return <ProfileClient initialItem={listing as never} />;
+}

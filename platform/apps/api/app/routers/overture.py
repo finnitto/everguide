@@ -101,6 +101,8 @@ def _publication_decisions(db, candidates, postcodes):
             location_conflict=coordinate_conflict, existing_provider_conflict=existing_conflict,
         )
         reasons = [r for r in assessment.get("reasons", "").split(";") if r]
+        if (candidate.assessment or {}).get("duplicate_review"):
+            reasons.append("reviewed_duplicate_or_location_conflict")
         if not _core_overture_candidate(candidate):
             reasons.append("registration_only_service")
         # Apply the same first-party category and identity checks to related

@@ -1,3 +1,4 @@
+import { canonical } from "../seo";
 import Link from "next/link";
 import type { Metadata } from "next";
 import PublicNav from "../PublicNav";
@@ -5,7 +6,7 @@ import ChecklistReturnLink from "../guide/ChecklistReturnLink";
 import "../guide/guide.css";
 import "./support.css";
 
-export const metadata: Metadata = { title: "Grief support | Waylanta", description: "Find support for yourself and your family after someone dies." };
+export const metadata: Metadata = { title: "Grief support | Waylanta", description: "Find bereavement support for adults, children and families, including specialist organisations across the UK.", alternates: canonical("/grief-support") };
 
 
 const supportGroups = [

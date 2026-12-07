@@ -1,3 +1,4 @@
+import { canonical } from "../../seo";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
@@ -16,7 +17,8 @@ type Props = { params: Promise<{ stage: string }> };
 export function generateStaticParams() { return stages.map(({ id }) => ({ stage: id })); }
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { stage } = await params;
-  return { title: `${stages.find(item => item.id === stage)?.label ?? "Your guide"} | Waylanta` };
+  const item = stages.find(entry => entry.id === stage);
+  return { title: `${item?.label ?? "Your guide"} | Waylanta`, description: item?.description, alternates: item ? canonical(`/guide/${item.id}`) : undefined };
 }
 export default async function GuideStagePage({ params }: Props) {
   const { stage } = await params;

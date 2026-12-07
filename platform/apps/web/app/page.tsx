@@ -1,3 +1,5 @@
+import type { Metadata } from "next";
+import { canonical, publicSiteUrl, searchIndexingEnabled } from "./seo";
 import BrandMark from "./BrandMark";
 import PublicNav from "./PublicNav";
 import PersonalChecklist from "./guide/PersonalChecklist";
@@ -5,9 +7,12 @@ import "./guide/guide.css";
 import Link from "next/link";
 import "@fontsource-variable/newsreader";
 
+export const metadata: Metadata = { alternates: canonical("/") };
+
 export default function Home() {
   return <main className="public-home">
     <PublicNav current="home" />
+    {searchIndexingEnabled && <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify({ "@context": "https://schema.org", "@type": "Organization", name: "Waylanta", url: publicSiteUrl }).replace(/</g, "\\u003c") }} />}
 
     <section className="home-hero"><div className="home-hero-inner">
       <div className="hero-copy">
@@ -40,7 +45,7 @@ export default function Home() {
       <div><form className="home-search" action="/search" method="get">
         <div className="search-field"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 4 4"/></svg><label className="sr-only" htmlFor="location">Town, city or postcode</label><input id="location" name="location" placeholder="Enter a town, city or postcode" required minLength={2}/></div>
         <button type="submit">Find funeral directors <span aria-hidden="true">→</span></button>
-      </form><p className="search-reassurance">You can explore without creating an account.</p><Link href="/services">Explore other services and places →</Link></div>
+      </form><p className="search-reassurance">You can explore without creating an account.</p><Link href="/services">Explore other services and places →</Link><p><Link href="/locations">Browse funeral directors by area →</Link></p></div>
     </section>
 
     <section className="home-approach" id="our-approach"><div className="approach-quote"><span aria-hidden="true">“</span><p>You can take things <em>one step at a time.</em></p></div><div><p className="home-kicker"><span/> HERE BEYOND THE FUNERAL</p><h2>Support for the days and months ahead.</h2><p>Grief is different for everyone. You may also have practical questions about accounts, the estate or caring for your family. Find guidance and organisations that can help, whenever you need them.</p><Link href="/guide/after-funeral">Explore support after the funeral <span aria-hidden="true">→</span></Link></div></section>

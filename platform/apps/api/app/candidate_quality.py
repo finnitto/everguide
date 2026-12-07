@@ -169,6 +169,14 @@ def classify_service(
     if name_text.strip() in KNOWN_DIRECTORY_NAMES:
         return "directory_or_comparison"
 
+    # Exclude clearly identified non-director services even when Overture
+    # supplies a broad funeral-service taxonomy.
+    explicit_director = any(term in name_text for term in FUNERAL_TERMS)
+    if name_text.strip() in {"crossroads care staffordshire", "countess of huntingdon's chapel"}:
+        return "likely_irrelevant"
+    if not explicit_director and re.search(r"\bfuneral flowers?\b", name_text):
+        return "likely_irrelevant"
+
     # An insurance agency serving funeral directors is not itself evidence of
     # a funeral-directing business. Avoid a blanket ban on the word insurance:
     # legitimate directors may also offer funeral plans or insurance.

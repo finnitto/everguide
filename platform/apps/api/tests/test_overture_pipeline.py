@@ -1009,3 +1009,32 @@ def test_bounded_related_pilot_can_be_reassessed_with_global_feed_disabled(monke
     assert not overture_tasks._uses_related_classification(ordinary)
     assert overture_tasks._overture_candidate_service_class(ordinary)=="uncertain"
     db.close();engine.dispose()
+
+
+def test_import_preserves_recorded_duplicate_hold(monkeypatch):
+    engine, factory = _session_factory()
+    monkeypatch.setattr(overture_tasks, "SessionLocal", factory)
+    monkeypatch.setattr(overture_tasks.process_overture_candidates, "delay", lambda *a, **k: None)
+    db = factory()
+    from app.models import OvertureImportRun
+    candidate = OvertureCandidate(gers_id="gers-test-001", candidate_name="Test Funeral Directors", postcode="RM17 5LS", status="exception_review", outcome="exception_review", assessment={"duplicate_review": {"canonical_candidate_id": 42}})
+    run = OvertureImportRun(status="queued"); db.add_all([candidate,run]); db.commit(); run_id=run.id; db.close()
+    overture_tasks.import_overture_records.run(run_id, [_candidate_row()], "2026-11-18.0")
+    with factory() as db:
+        candidate=db.query(OvertureCandidate).filter_by(gers_id="gers-test-001").one()
+        assert candidate.outcome == candidate.status == "exception_review"
+        assert candidate.assessment["duplicate_review"]["canonical_candidate_id"] == 42
+    engine.dispose()
+
+
+def test_recorded_duplicate_review_blocks_publication():
+    from app.routers.overture import _publication_decision
+    engine, factory = _session_factory()
+    with factory() as db:
+        raw = _candidate_row()
+        candidate = OvertureCandidate(gers_id="gers-review-hold", candidate_name=raw["name"], postcode=raw["postcode"], raw_data=raw, status="enrichment_approved", outcome="enrichment_approved", assessment={"duplicate_review": {"canonical_candidate_id": 42}})
+        db.add(candidate); db.commit()
+        result = _publication_decision(db, candidate, {raw["postcode"]: {"country": "England", "latitude": 1.0, "longitude": 1.0}})
+        assert not result["eligible"]
+        assert "reviewed_duplicate_or_location_conflict" in result["reasons"]
+    engine.dispose()

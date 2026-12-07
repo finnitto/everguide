@@ -1023,7 +1023,8 @@ def import_overture_records(self, run_id: int, records: list[dict], source_relea
             candidate.last_import_run_id = run.id
             # Keep prior approved/published outcome stable; a resumed delivery
             # must not append duplicate observations for the same GERS id/run.
-            if candidate.outcome != "auto_approved_published":
+            reviewed_duplicate_hold = bool((candidate.assessment or {}).get("duplicate_review"))
+            if candidate.outcome != "auto_approved_published" and not reviewed_duplicate_hold:
                 candidate.status = "awaiting_enrichment"
                 candidate.outcome = "awaiting_enrichment"
                 candidate.last_checked_at = None
@@ -1412,6 +1413,11 @@ def process_overture_candidates(self, run_id: int | None = None, limit: int = 20
             else:
                 evidence["enrichment_attempt_count"] = int(previous_evidence.get("enrichment_attempt_count") or 0)
                 evidence["next_retry_at"] = None
+            # A source refresh or enrichment retry must not erase a recorded
+            # location/duplicate review; publication is checked separately.
+            duplicate_review = (candidate.assessment or {}).get("duplicate_review")
+            if duplicate_review:
+                assessment["duplicate_review"] = duplicate_review
             candidate.assessment = assessment
             candidate.first_party_evidence = evidence
             pricing_queued = False

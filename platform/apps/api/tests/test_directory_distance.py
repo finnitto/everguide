@@ -319,3 +319,39 @@ def test_combined_cemetery_crematorium_appears_in_both_and_pet_sites_stay_hidden
             assert counts["crematorium"] == 2
     finally:
         app.dependency_overrides.pop(get_db, None); engine.dispose()
+
+
+def test_woodland_search_requires_accepted_service_evidence_for_ambiguous_name(monkeypatch):
+    from app.models import SourceObservation
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine); factory = sessionmaker(bind=engine)
+    with factory() as db:
+        for name, review in [("Herongate Wood Cemetery", "accepted"), ("Woodside Cemetery", "pending")]:
+            provider = Provider(trading_name=name, provider_type="cemetery", status="published")
+            branch = Branch(branch_name=name, address_line_1="1 High Street", town_city="London", postcode="EC2V 5AA", latitude=51.5, longitude=-.1, status="published")
+            provider.branches = [branch]; db.add(provider); db.flush()
+            db.add(SourceObservation(branch_id=branch.id, source_type="verified_woodland_burial", source_name="Operator", source_url="https://example.org/", review_status=review))
+        db.commit()
+    def override_db():
+        with factory() as db: yield db
+    app.dependency_overrides[get_db] = override_db
+    monkeypatch.setattr(providers, "_resolve_search_centre", lambda _: ({"latitude": 51.5, "longitude": -.1}, "London"))
+    try:
+        with TestClient(app) as client:
+            result = client.get("/api/v1/directory/search", params={"q":"London", "radius_miles":2, "category":"woodland_burial"}).json()
+            assert [r["branch_name"] for r in result["items"]] == ["Herongate Wood Cemetery"]
+            counts = {r["id"]:r["published_count"] for r in client.get("/api/v1/directory/services/categories").json()["items"]}
+            assert counts["woodland_burial"] == 1
+    finally:
+        app.dependency_overrides.pop(get_db, None); engine.dispose()
+
+
+def test_non_director_search_filter_retains_explicit_directors():
+    engine = create_engine("sqlite://"); Base.metadata.create_all(engine); db = sessionmaker(bind=engine)()
+    for name in ("Crossroads Care Staffordshire", "Funeral Flowers In Cheltenham", "Countess of Huntingdon's Chapel", "Chapel Funeral Directors", "Halifax Chapel Of Repose"):
+        provider=Provider(trading_name=name, provider_type="funeral_director", status="published")
+        provider.branches=[Branch(branch_name=name,address_line_1="1 High Street",town_city="Bath",postcode="BA1 1AA",status="published")]; db.add(provider)
+    db.commit()
+    names={b.branch_name for b in db.query(Branch).join(Provider).filter(providers._obvious_non_director_filter()).all()}
+    assert names == {"Chapel Funeral Directors", "Halifax Chapel Of Repose"}
+    db.close(); engine.dispose()
