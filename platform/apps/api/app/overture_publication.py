@@ -86,7 +86,7 @@ def lookup_postcodes(postcodes: list[str], *, opener=None, include_diagnostics=F
     return results
 
 
-def postcode_location_reason(raw: dict, postcode_result: dict | None) -> str | None:
+def postcode_location_reason(raw: dict, postcode_result: dict | None, *, max_distance_km: float = 5) -> str | None:
     """Compare the Overture point to the postcode centroid, holding unknowns.
 
     Postcode centroids can cover a substantial area, particularly in rural
@@ -113,7 +113,7 @@ def postcode_location_reason(raw: dict, postcode_result: dict | None) -> str | N
         return "postcode_or_candidate_coordinates_missing"
     a = math.sin(math.radians(lat2-lat1)/2)**2 + math.cos(math.radians(lat1))*math.cos(math.radians(lat2))*math.sin(math.radians(lon2-lon1)/2)**2
     distance = 2 * 6371008.8 * math.asin(min(1.0, math.sqrt(a)))
-    return "postcode_coordinate_mismatch" if distance > 5000 else None
+    return "postcode_coordinate_mismatch" if distance > max_distance_km * 1000 else None
 
 
 def publish_eligible_draft(db, candidate, provider, branch, reasons: list[str], *, enabled: bool) -> bool:

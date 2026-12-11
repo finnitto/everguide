@@ -289,6 +289,15 @@ def _extract_place_page_evidence(decoded: str) -> list[dict]:
         postcodes = {re.sub(r'\s+', '', p.upper()) for p in re.findall(r'\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b', cell + ' ' + address_cell, re.I)}
         if len(postcodes) <= 1:
             evidence.append({'name': name[:240], 'postcode': next(iter(postcodes), ''), 'address_text': combined[:500], 'source_type': 'operator_table_row'})
+    for item in re.findall(r'<li\b[^>]*>(.*?)</li\s*>', clean, re.I | re.S)[:300]:
+        line = re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', item))).strip()
+        name, separator, address = line.partition(',')
+        if (separator and re.search(r'\b(?:cemetery|burial ground)$', name, re.I)
+                and re.search(r'\b(?:street|road|lane|avenue|way|drive)\b', address, re.I)):
+            postcodes = re.findall(r'\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b', address, re.I)
+            if len(postcodes) <= 1:
+                evidence.append({'name': name[:240], 'postcode': postcodes[0].upper() if postcodes else '',
+                                 'address_text': address.strip()[:500], 'source_type': 'operator_table_row'})
     return evidence[:100]
 
 
@@ -377,7 +386,7 @@ def _extract_structured_place_locations(decoded):
     return entries[:30]
 
 
-def verify_candidate(url: str):
+def verify_candidate(url: str, *, read_cemetery_document=False):
     max_redirects = int(getattr(settings, "website_max_redirects", DEFAULT_MAX_REDIRECTS))
     max_redirects = max(0, min(max_redirects, 5))
     current_url = url
@@ -459,11 +468,15 @@ def verify_candidate(url: str):
                 "content_sha256": None, "redirect_count": redirects_followed,
                 "detail": f"Website returned HTTP {code}."}
     if "text/html" not in content_type.lower():
-        return {"status": "not_html", "final_url": current_url, "http_status": code,
+        result = {"status": "not_html", "final_url": current_url, "http_status": code,
                 "content_type": content_type, "page_title": None, "robots_allowed": True,
                 "content_sha256": hashlib.sha256(body).hexdigest(),
                 "redirect_count": redirects_followed,
                 "detail": "Reachable response is not HTML; response body discarded."}
+        if read_cemetery_document and "application/pdf" in content_type.lower():
+            from app.council_cemetery_evidence import cemetery_document_entries
+            result["cemetery_document_entries"] = cemetery_document_entries(body)
+        return result
     decoded = body.decode("utf-8", errors="replace")
     match = re.search(r"<title\b[^>]*>(.*?)</title\s*>", decoded, re.I | re.S)
     title = html.unescape(re.sub(r"<[^>]+>", " ", match.group(1))).strip() if match else None
@@ -471,12 +484,14 @@ def verify_candidate(url: str):
     extracted = _extract_funeral_provider_data(decoded)
     related_extracted = _extract_related_business_data(decoded, current_url)
     place_extracted = _extract_place_page_evidence(decoded)
+    from app.council_cemetery_evidence import active_cemetery_entries
     return {"status": "reachable", "final_url": current_url, "http_status": code,
             "content_type": content_type, "page_title": title, "robots_allowed": True,
             "content_sha256": hashlib.sha256(body).hexdigest(), "extracted_data": extracted,
             "robots_http_status": robots_status, "robots_rules": "not_found" if robots_status in (404, 410) else "checked",
             "related_business_evidence": related_extracted,
             "place_identity_evidence": place_extracted,
+            "council_operated_cemetery_entries": active_cemetery_entries(decoded, _extract_place_page_evidence),
             "place_correction_sections": _extract_place_correction_sections(decoded),
             "structured_place_locations": _extract_structured_place_locations(decoded),
             "place_links": _extract_place_links(decoded, current_url),

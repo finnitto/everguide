@@ -124,7 +124,40 @@ def _match_place_evidence(name, postcode, address, item):
     return None
 
 
-def discover_council_place(name, postcode, *, address=None, lookup=council_for_postcode, verifier=verify_candidate, sitemap_lookup=council_sitemap_pages):
+def _register_document(url):
+    return bool(re.search(r'cemeter(?:y|ies).*(?:regulation|policy|rules|locations)', urllib.parse.urlsplit(url).path, re.I))
+
+
+def _read_cemetery_document(url):
+    return verify_candidate(url, read_cemetery_document=True)
+
+
+def _municipal_match(name, postcode, address, active, candidates, result):
+    active_name = active['entry']['name']
+    active_key = _place_name_key(active_name)
+    if active_key in {'', 'cemetery', 'crematorium'} or _place_name_key(name) != active_key:
+        return None
+    approved_keys = {active_key, _place_name_key(re.sub(r'\b(?:cemetery|burial ground)$', '', active_name, flags=re.I))}
+    matching = [(item, page) for item, page in candidates if _place_name_key(item['name']) in approved_keys]
+    streets = {_street_key(item.get('address_text')) for item, _ in matching} - {''}
+    postcodes = {normalise_postcode(item.get('postcode')) for item, _ in matching} - {''}
+    street = _street_key(address)
+    expected = normalise_postcode(postcode)
+    if (len(streets) != 1 or not street or street not in streets or len(postcodes) > 1
+            or (postcodes and expected not in postcodes)):
+        return None
+    chosen = sorted(matching, key=lambda item: bool(item[0].get('postcode')), reverse=True)[0]
+    item, page = chosen
+    return {**result, 'status': 'matched', 'source': 'council_operated',
+            'source_url': page['final_url'], 'content_sha256': page['content_sha256'],
+            'activity_url': active['page']['final_url'], 'activity_sha256': active['page']['content_sha256'],
+            'site_status': 'operating', 'matched_name': active_name, 'matched_address': item['address_text'],
+            'matched_street': street, 'matched_postcode': next(iter(postcodes), ''),
+            'match_method': 'council_name_street_and_postcode' if postcodes else 'council_name_and_street'}
+
+
+def discover_council_place(name, postcode, *, address=None, lookup=council_for_postcode, verifier=verify_candidate,
+                           sitemap_lookup=council_sitemap_pages, document_verifier=_read_cemetery_document):
     """Match a distinctive name plus a corroborating postcode or same-entry street."""
     result = {'status': 'unconfirmed', 'checked_at': datetime.now(timezone.utc).isoformat(), 'authority_lookup': GOV_AUTHORITY_API, 'pages_checked': 0}
     try:
@@ -135,6 +168,10 @@ def discover_council_place(name, postcode, *, address=None, lookup=council_for_p
         result['authority'] = council['name']
         queue = deque([(council['url'], 0)])
         seen = set()
+        documents = []
+        active = None
+        municipal_entries = []
+        legacy_match = None
         reachable = 0
         while queue and len(seen) < MAX_PAGES:
             url, depth = queue.popleft()
@@ -150,20 +187,33 @@ def discover_council_place(name, postcode, *, address=None, lookup=council_for_p
                 continue
             reachable += 1
             result['pages_reachable'] = reachable
+            municipal = [entry for entry in page.get('council_operated_cemetery_entries', [])
+                         if _place_name_key(entry['name']) == _place_name_key(name)]
+            if municipal and page.get('content_sha256') and page.get('final_url'):
+                active = {'entry': municipal[0], 'page': page}
+                municipal_entries.extend((entry, page) for entry in municipal if entry.get('source_type') == 'operator_table_row')
+                confirmed = _municipal_match(name, postcode, address, active, municipal_entries, result)
+                if confirmed:
+                    return confirmed
             for item in page.get('place_identity_evidence') or []:
+                if municipal and _place_name_key(item['name']) == _place_name_key(name):
+                    continue
                 method = _match_place_evidence(name, postcode, address, item)
                 if method:
-                    result.update(status='matched', source_url=page.get('final_url') or url,
-                                  source='council_website', matched_name=item.get('name'), matched_postcode=item.get('postcode'),
-                                  matched_address=item.get('address_text'), match_method=method,
-                                  content_sha256=page.get('content_sha256'))
-                    return result
+                    if legacy_match is None:
+                        legacy_match = {'status': 'matched', 'source_url': page.get('final_url') or url,
+                                        'source': 'council_website', 'matched_name': item.get('name'),
+                                        'matched_postcode': item.get('postcode'), 'matched_address': item.get('address_text'),
+                                        'match_method': method, 'content_sha256': page.get('content_sha256')}
             if depth < 2:
                 if depth == 0:
                     for target in sitemap_lookup(council['url']):
                         parsed_target = urllib.parse.urlsplit(target)
                         if parsed_target.scheme == 'https' and parsed_target.hostname == urllib.parse.urlsplit(council['url']).hostname:
-                            queue.append((target, depth + 1))
+                            if _register_document(target):
+                                documents.append(target)
+                            else:
+                                queue.append((target, depth + 1))
                 search = page.get('site_search') or {}
                 if depth == 0 and search.get('url') and search.get('parameter'):
                     target = urllib.parse.urlsplit(search['url'])
@@ -180,7 +230,23 @@ def discover_council_place(name, postcode, *, address=None, lookup=council_for_p
                     if (target.scheme == 'https' and target.hostname == root.hostname
                             and not target.username and not target.password and target.port in (None, 443)
                             and link['url'] not in seen):
-                        queue.append((link['url'], depth + 1))
+                        if _register_document(link['url']):
+                            documents.append(link['url'])
+                        else:
+                            queue.append((link['url'], depth + 1))
+        if active:
+            for url in list(dict.fromkeys(documents))[:2]:
+                try:
+                    page = document_verifier(url)
+                except (ValueError, OSError):
+                    continue
+                if page.get('robots_allowed') is True and page.get('content_sha256') and page.get('final_url'):
+                    municipal_entries.extend((item, page) for item in page.get('cemetery_document_entries', []))
+            confirmed = _municipal_match(name, postcode, address, active, municipal_entries, result)
+            if confirmed:
+                return confirmed
+        elif legacy_match:
+            return {**result, **legacy_match}
         if reachable:
             result['detail'] = 'No sufficiently corroborated name and location match found on checked council pages.'
         else:
@@ -213,6 +279,7 @@ def discover_held_place_identities(run_id):
     from app.database import SessionLocal
     from app.models import AuditEvent, OvertureCandidate, OvertureImportRun
     from app.overture_corrections import effective_overture_record
+    from app.overture_location_review import location_duplicate_matches
     from app.overture_tasks import _normalised_assessment_row, _overture_candidate_service_class
     with SessionLocal() as db:
         run = db.get(OvertureImportRun, run_id)
@@ -227,7 +294,8 @@ def discover_held_place_identities(run_id):
                 if run.status == 'cancelled':
                     return {'status': 'cancelled', 'run_id': run_id}
                 candidate = db.get(OvertureCandidate, candidate_id)
-                if not candidate or not place_identity_check_eligible(candidate, _overture_candidate_service_class(candidate)):
+                if (not candidate or not place_identity_check_eligible(candidate, _overture_candidate_service_class(candidate))
+                        or any(location_duplicate_matches(db, candidate).values())):
                     counts['skipped'] += 1
                 else:
                     corrections = candidate.approved_corrections
@@ -238,7 +306,8 @@ def discover_held_place_identities(run_id):
                                                    address=raw.get("address") or row.get("address_line_1"))
                     db.refresh(candidate, with_for_update=True)
                     if (candidate.approved_corrections != corrections or candidate.source_observation_id != observation_id
-                            or candidate.status == 'processing'):
+                            or candidate.status == 'processing' or candidate.outcome == 'auto_approved_published'
+                            or any(location_duplicate_matches(db, candidate).values())):
                         found = {'status': 'skipped', 'detail': 'Candidate changed during the council check.'}
                     evidence = dict(candidate.first_party_evidence or {})
                     if found['status'] != 'skipped':

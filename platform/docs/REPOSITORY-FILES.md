@@ -2,7 +2,7 @@
 
 Generated 11 December 2026 from Git tracked files and non-ignored untracked files in this working tree. Paths are relative to the repository root and sorted case-insensitively. Files matching Git ignore rules, including tracked files matching those rules, are excluded. The historical `release_v2.8.0/` snapshot is included and labelled; it is not the maintained source tree. Existing local changes are included. Regenerate after repository changes.
 
-**Files listed:** 404.
+**Files listed:** 405.
 
 | Relative path | Purpose |
 | --- | --- |
@@ -24,6 +24,7 @@ Generated 11 December 2026 from Git tracked files and non-ignored untracked file
 | `platform/apps/api/app/companies_house.py` | Python application module for companies house. |
 | `platform/apps/api/app/company_classification.py` | Conservative, explainable triage for Companies House SIC 96030 candidates. |
 | `platform/apps/api/app/config.py` | Python application module for config. |
+| `platform/apps/api/app/council_cemetery_evidence.py` | Extracts council-operated cemetery entries and addresses from official pages and regulations. |
 | `platform/apps/api/app/database.py` | Python application module for database. |
 | `platform/apps/api/app/handoff_preview_client.py` | Screen or transfer drafts from a completed local new-listing run. |
 | `platform/apps/api/app/identity_assessment.py` | Idempotent, review-only identity and branch assessment helpers. |

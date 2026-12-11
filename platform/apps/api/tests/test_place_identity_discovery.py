@@ -1,6 +1,51 @@
 from app.place_identity_discovery import discover_council_place, MAX_PAGES
 
 
+def test_council_operated_evidence_requires_current_listing_and_correlated_address(monkeypatch):
+    from types import SimpleNamespace
+    from app import council_cemetery_evidence as evidence
+    from app.website_checks import _extract_place_page_evidence
+
+    root = "https://example.gov.uk/"
+    active_url = root + "burials/cemeteries"
+    document_url = root + "downloads/cemeteries-regulations"
+    markup = """<h2>Cemeteries</h2><p>We maintain four cemeteries.</p>
+        <h3>Example Street Burial Ground</h3><p>Open every day.</p>
+        <h3>Stone Cemetery</h3><p>Open every day.</p>
+        <h3>Historic Hill Cemetery</h3><p>Closed to new graves.</p>"""
+    pages = ["Cemeteries\nInformation and Regulations\nExample Street Cemetery\nExample Street\nDartford\nDA2 6AA",
+             "Cemeteries\nExample Street      Example Street, Dartford\nStone Cemetery      St James Lane, Stone\n"
+             "Historic Hill Cemetery      Old Road, Stone\nCemetery Opening Times:"]
+    mock_pages = [SimpleNamespace(get_contents=lambda: SimpleNamespace(get_data=lambda: b"layout"),
+                                  extract_text=lambda extraction_mode, page=page: page) for page in pages]
+    monkeypatch.setattr(evidence, "PdfReader", lambda *args, **kwargs: SimpleNamespace(is_encrypted=False, pages=mock_pages))
+    entries = evidence.cemetery_document_entries(b"%PDF-1.7")
+    active = evidence.active_cemetery_entries(markup, _extract_place_page_evidence)
+    assert [item["name"] for item in active] == ["Example Street Burial Ground", "Stone Cemetery"]
+
+    def verify(url):
+        return {"status": "reachable", "robots_allowed": True, "content_sha256": "html-digest", "final_url": url,
+                "council_operated_cemetery_entries": active if url == active_url else []}
+
+    def verify_document(url):
+        assert url == document_url
+        return {"status": "not_html", "robots_allowed": True, "content_sha256": "pdf-digest", "final_url": url,
+                "cemetery_document_entries": entries}
+
+    def check(name, postcode, address):
+        return discover_council_place(name, postcode, address=address, lookup=lambda _: {"name": "Council", "url": root},
+            verifier=verify, sitemap_lookup=lambda _: [document_url, active_url], document_verifier=verify_document)
+
+    watling = check("Example Street Cemetery", "DA2 6AA", "Example St")
+    assert watling["source"] == "council_operated" and watling["matched_postcode"] == "DA26AA"
+    assert watling["activity_url"] == active_url and watling["source_url"] == document_url
+    stone = check("Stone Cemetery", "DA9 9DX", "66 St James' Ln")
+    assert stone["source"] == "council_operated" and stone["matched_postcode"] == ""
+    assert check("Example Street Cemetery", "DA2 6AB", "Example St")["status"] == "unconfirmed"
+    assert check("Example Street Cemetery", "DA2 6AA", "Another Street")["status"] == "unconfirmed"
+    assert check("Historic Hill Cemetery", "DA9 9DX", "Old Road")["status"] == "unconfirmed"
+
+
 def test_verified_location_correction_preserves_original_and_holds_material_move(monkeypatch):
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker

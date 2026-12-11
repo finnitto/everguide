@@ -25,7 +25,8 @@ from app.overture_tasks import (
     _overture_identity_collision_flags, _existing_provider_match,
     publish_overture_drafts, _core_overture_candidate, _overture_candidate_service_class,
 )
-from app.candidate_quality import OVERTURE_IMPORT_SERVICE_TYPES, normalise_identity_name, is_valid_uk_postcode
+from app.candidate_quality import OVERTURE_IMPORT_SERVICE_TYPES, normalise_identity_name, is_valid_uk_postcode, normalise_postcode, website_domain
+from app.place_identity_discovery import _street_key
 from app.overture_feed import poll_latest_overture_release
 from app.identity_review_auth import require_identity_reviewer
 from app.service_categories import pilot_category_name_supported, OVERTURE_RELATED_TAXONOMIES
@@ -272,6 +273,27 @@ def _publication_decisions(db, candidates, postcodes):
             reasons.append("provider_or_branch_not_publishable")
         if provider and provider.provider_type != OVERTURE_IMPORT_SERVICE_TYPES.get(assessment.get("service_class")):
             reasons.append("provider_service_class_mismatch")
+        municipal = evidence.get("independent_place_identity") or {}
+        if municipal.get("source") == "council_operated" and candidate.outcome != "auto_approved_published":
+            authority_host = website_domain(municipal.get("activity_url"))
+            websites = [row.get("website"), evidence.get("website_url"), getattr(branch, "website", None),
+                        getattr(provider, "website", None)]
+            if any(host and not (host == authority_host or host.endswith("." + authority_host))
+                   for host in map(website_domain, websites)):
+                reasons.append("cemetery_website_outside_verified_council")
+            verified_postcode = municipal.get("matched_postcode")
+            if (not authority_host or municipal.get("site_status") != "operating"
+                    or _street_key(row.get("address_line_1")) != municipal.get("matched_street")
+                    or not verified_postcode or verified_postcode != normalise_postcode(candidate.postcode)
+                    or postcode_location_reason(raw, postcodes.get(postcode_key), max_distance_km=0.5)):
+                reasons.append("council_cemetery_point_not_confirmed")
+            if branch and (_street_key(branch.address_line_1) != municipal.get("matched_street")
+                           or normalise_postcode(branch.postcode) != normalise_postcode(candidate.postcode)
+                           or postcode_location_reason({"postcode": branch.postcode, "latitude": branch.latitude,
+                                                        "longitude": branch.longitude}, postcodes.get(postcode_key), max_distance_km=0.5)):
+                reasons.append("council_cemetery_draft_location_not_confirmed")
+            if any(location_duplicate_matches(db, candidate, values=row).values()):
+                reasons.append("verified_location_duplicate_requires_review")
         items.append({"candidate_id": candidate.id, "name": candidate.candidate_name,
                       "postcode": candidate.postcode, "eligible": not reasons,
                       "reasons": list(dict.fromkeys(reasons))})

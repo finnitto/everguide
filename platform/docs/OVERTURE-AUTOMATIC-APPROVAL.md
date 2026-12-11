@@ -10,6 +10,8 @@ The Overture-first ruleset is `overture-first-approval-v2.3`. It does not use Ov
 
 When an Overture taxonomy conflicts with a funeral-director name, the workflow can resolve the classification from a reachable, robots-permitted first-party page with structured business data that matches the name, street, town and postcode. It records the source taxonomy, evidence URL and page digest in the audit trail. A same-operator listing at a separate address still needs branch review before this resolution can create a new listing.
 
+The council identity check can also corroborate a council-operated cemetery directly. It joins a named, operating entry on the official council site with the same entry’s address in council HTML or a bounded regulations document. A street-only match establishes identity. Publication additionally requires the council-confirmed postcode, a candidate and draft point within 500 metres of its centroid, and clearance of unrelated websites and duplicate matches.
+
 ## Deterministic Overture checks
 
 Before a candidate can be approved, the Overture record must:
