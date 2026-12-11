@@ -18,7 +18,7 @@ from app.celery_app import celery_app
 from app.config import settings
 from app.database import SessionLocal
 from app.models import AuditEvent, OvertureImportRun
-from app.overture_tasks import import_overture_records, _fetch_ons_england_geometry, _inside_boundary
+from app.overture_tasks import import_overture_records, _get_ons_boundary, _inside_boundary
 from app.service_categories import OVERTURE_RELATED_TAXONOMIES
 
 logger = logging.getLogger(__name__)
@@ -28,6 +28,10 @@ PLACES_S3_TEMPLATE = "s3://overturemaps-us-west-2/release/{release}/theme=places
 # Broad pre-filter only. Every retained point is subsequently checked against
 # official ONS England geometry before it can enter the candidate pipeline.
 ENGLAND_BBOX = (-6.5, 49.8, 2.1, 55.9)
+# A bounded development pilot around Thurrock; exact England boundary checks
+# still apply. Pilot results never mark the England-wide release as complete.
+PILOT_BBOX = (0.20, 51.42, 0.57, 51.59)
+PILOT_MAX_RECORDS = 50
 DISCOVERY_SQL = r"""
 SELECT
   id AS gers_id,
@@ -46,8 +50,9 @@ WHERE bbox.xmin <= ? AND bbox.xmax >= ?
   AND bbox.ymin <= ? AND bbox.ymax >= ?
   AND (
     lower(coalesce(taxonomy.primary, '')) LIKE '%funeral%'
+    OR lower(coalesce(taxonomy.primary, '')) LIKE '%repatriation%'
     OR lower(coalesce(taxonomy.primary, '')) IN ('cemetery', 'crematorium', 'crematory')
-    OR regexp_matches(lower(coalesce(names.primary, '')), '(funeral|undertaker|undertaking|mortuary|cremation|crematorium|crematoria|cemetery|cemeteries|burial)')
+    OR regexp_matches(lower(coalesce(names.primary, '')), '(funeral|undertaker|undertaking|mortuary|cremation|crematorium|crematoria|cemetery|cemeteries|burial|repatriation)')
   )
 """
 
@@ -134,7 +139,7 @@ def _normalise_record(row: tuple) -> dict | None:
     }
 
 
-def _query_latest_places(release: str):
+def _query_latest_places(release: str, bounds=None):
     """Stream candidate rows from cloud GeoParquet and log each returned batch.
 
     DuckDB's initial execute can take time while it plans and scans remote
@@ -156,9 +161,11 @@ def _query_latest_places(release: str):
         connection.execute("LOAD httpfs")
         connection.execute("INSTALL spatial")
         connection.execute("LOAD spatial")
+        connection.execute("SET memory_limit = ?", [settings.overture_duckdb_memory_limit])
+        connection.execute("SET threads = ?", [settings.overture_duckdb_threads])
         connection.execute("SET s3_region='us-west-2'")
         connection.execute("SET enable_progress_bar=false")
-        min_lon, min_lat, max_lon, max_lat = ENGLAND_BBOX
+        min_lon, min_lat, max_lon, max_lat = bounds or ENGLAND_BBOX
         logger.info("Overture %s: submitting England bbox Parquet query; batch_size=%s", release, settings.overture_feed_batch_size)
         cursor = connection.execute(discovery_sql(settings.overture_related_services_enabled), [PLACES_S3_TEMPLATE.format(release=release), max_lon, min_lon, max_lat, min_lat])
         batch_number = 0
@@ -183,7 +190,7 @@ def _query_latest_places(release: str):
         connection.close()
 
 
-def _scheduled_run_for_task(db, release: str, task_id: str | None):
+def _scheduled_run_for_task(db, release: str, task_id: str | None, *, pilot: bool = False):
     """Find the import run belonging to this Celery delivery or resume its orphan.
 
     Late-ack Celery tasks are redelivered with the same task id after worker
@@ -194,11 +201,12 @@ def _scheduled_run_for_task(db, release: str, task_id: str | None):
         OvertureImportRun.source_release == release,
     ).order_by(OvertureImportRun.id.desc()).all()
     scheduled_runs = [row for row in release_runs
-        if ((row.outcomes or {}).get("_meta", {}) or {}).get("ingestion_method") == "scheduled_parquet"]
+        if ((row.outcomes or {}).get("_meta", {}) or {}).get("ingestion_method") == "scheduled_parquet"
+        and bool(((row.outcomes or {}).get("_meta", {}) or {}).get("pilot")) == pilot]
     if task_id:
         existing = next((row for row in scheduled_runs if row.celery_task_id == task_id), None)
         if existing:
-            if existing.status in {"imported", "processing", "completed"}:
+            if existing.status in {"imported", "processing", "completed", "cancelled"}:
                 return existing, False
             existing.status = "running"
             existing.error_message = None
@@ -218,7 +226,7 @@ def _scheduled_run_for_task(db, release: str, task_id: str | None):
         return unfinished, True
     run = OvertureImportRun(status="running", source_release=release,
         celery_task_id=task_id,
-        outcomes={"_meta": {"ingestion_method": "scheduled_parquet", "geography_scope": "england", "catalogue_url": STAC_CATALOG_URL}},
+        outcomes={"_meta": {"ingestion_method": "scheduled_parquet", "run_type": "new_listing_pilot" if pilot else "new_listing_scan", "pilot": pilot, "geography_scope": "england", "catalogue_url": STAC_CATALOG_URL}},
         started_at=_now(), created_at=_now())
     db.add(run)
     db.flush()
@@ -226,7 +234,7 @@ def _scheduled_run_for_task(db, release: str, task_id: str | None):
 
 
 @celery_app.task(name="everguide.overture.poll_latest_release", bind=True, max_retries=3, default_retry_delay=300)
-def poll_latest_overture_release(self, force: bool = False):
+def poll_latest_overture_release(self, force: bool = False, pilot: bool = False):
     """Check STAC daily; a deliberate force also scans an unchanged release."""
     if not settings.overture_feed_enabled:
         logger.info("Overture scheduled feed is disabled; skipping release check")
@@ -241,28 +249,36 @@ def poll_latest_overture_release(self, force: bool = False):
         recent_runs = db.query(OvertureImportRun).order_by(OvertureImportRun.id.desc()).limit(30).all()
         for previous in recent_runs:
             meta = (previous.outcomes or {}).get("_meta", {})
-            if not force and meta.get("ingestion_method") == "scheduled_parquet" and previous.source_release == release and previous.status in {"imported", "processing", "completed"}:
+            if not force and not pilot and not meta.get("pilot") and meta.get("ingestion_method") == "scheduled_parquet" and previous.source_release == release and previous.status in {"imported", "processing", "completed"}:
                 db.add(AuditEvent(entity_type="overture_feed", entity_id=0, action="latest_release_unchanged",
                     detail={"latest_release": release, "checked_at": _now().isoformat()}))
                 db.commit()
                 logger.info("Overture release %s already ingested (run %s, status %s)", release, previous.id, previous.status)
                 return {"status": "no_new_release", "latest_release": release}
-        run, resumed = _scheduled_run_for_task(db, release, task_id)
+        run, resumed = _scheduled_run_for_task(db, release, task_id, pilot=pilot)
         run_id = run.id
+        if run.status == "cancelled":
+            return {"status": "cancelled", "run_id": run_id}
+        run.outcomes = {**(run.outcomes or {}), "_meta": {**((run.outcomes or {}).get("_meta") or {}), "phase": "loading_boundary"}}
         db.add(AuditEvent(entity_type="overture_feed", entity_id=0,
             action="release_ingestion_resumed" if resumed else "release_ingestion_started",
             detail={"release": release, "run_id": run_id, "task_id": task_id, "scope": "england", "forced": force}))
         db.commit()
         logger.info("Overture release %s: %s import run %s", release, "resuming" if resumed else "created", run_id)
         logger.info("Overture release %s: retrieving official England boundary geometry", release)
-        england_geometry = _fetch_ons_england_geometry()
+        england_geometry = _get_ons_boundary("england")
+        run.outcomes = {**(run.outcomes or {}), "_meta": {**((run.outcomes or {}).get("_meta") or {}), "phase": "scanning_overture"}}
+        db.commit()
         logger.info("Overture release %s: England boundary loaded; starting cloud Parquet scan", release)
         total = 0
         batches = 0
-        for batch in _query_latest_places(release):
+        batches_to_scan = _query_latest_places(release, bounds=PILOT_BBOX) if pilot else _query_latest_places(release)
+        for batch in batches_to_scan:
             batches += 1
             england_batch = [record for record in batch if _inside_boundary(
                 england_geometry, record.get("longitude"), record.get("latitude")) is True]
+            if pilot:
+                england_batch = england_batch[:max(0, PILOT_MAX_RECORDS - total)]
             for record in england_batch:
                 record["source_release"] = release
                 record["version"] = release
@@ -279,12 +295,16 @@ def poll_latest_overture_release(self, force: bool = False):
             run.outcomes = {**(run.outcomes or {}), "_meta": meta}
             db.commit()
             logger.info("Overture release %s run %s: batch %s complete; %s England records", release, run_id, batches, total)
+            if pilot and total >= PILOT_MAX_RECORDS:
+                break
         run = db.get(OvertureImportRun, run_id)
-        run.records_received = total
+        # Candidates to process exclude existing and out-of-scope scan rows.
+        # Keep the scan volume separately so progress can reach 100% honestly.
+        run.records_received = int(run.records_imported or 0)
         run.status = "imported"
         run.completed_at = _now()
         run.error_message = None
-        run.outcomes = {**(run.outcomes or {}), "_meta": {**((run.outcomes or {}).get("_meta", {})), "ingestion_method": "scheduled_parquet", "geography_scope": "england", "latest_release": release, "batches_completed": batches, "england_records_seen": total}}
+        run.outcomes = {**(run.outcomes or {}), "_meta": {**((run.outcomes or {}).get("_meta", {})), "ingestion_method": "scheduled_parquet", "geography_scope": "england", "latest_release": release, "batches_completed": batches, "england_records_seen": total, "phase": "awaiting_assessment"}}
         db.add(AuditEvent(entity_type="overture_import_run", entity_id=run_id, action="scheduled_parquet_ingestion_completed",
             detail={"release": release, "records_discovered": total, "batches_completed": batches, "scope": "england"}))
         db.add(AuditEvent(entity_type="overture_feed", entity_id=0, action="release_ingestion_completed",

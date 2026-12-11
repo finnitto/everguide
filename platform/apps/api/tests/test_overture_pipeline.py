@@ -1038,3 +1038,14 @@ def test_recorded_duplicate_review_blocks_publication():
         assert not result["eligible"]
         assert "reviewed_duplicate_or_location_conflict" in result["reasons"]
     engine.dispose()
+
+
+def test_reassessment_preserves_independent_evidence_but_rechecks_website():
+    from app.overture_tasks import _preserved_candidate_evidence
+    previous = {'independent_place_identity': {'status': 'matched'},
+                'pricing_enrichment': {'status': 'completed'},
+                'verification_status': 'reachable', 'identity_evidence_status': 'matched'}
+    retained = _preserved_candidate_evidence(previous)
+    assert retained['independent_place_identity']['status'] == 'matched'
+    assert retained['pricing_enrichment']['status'] == 'completed'
+    assert 'verification_status' not in retained and 'identity_evidence_status' not in retained

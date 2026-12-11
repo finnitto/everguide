@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
+import BrandMark from "../../BrandMark";
+import "./pricing-modern.css";
 
 const API = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
 
@@ -38,6 +40,7 @@ type WaitingCandidate = {
 };
 
 type PriceEvidence = {
+  archive?: {reason:string; actor:string; created_at:string} | null;
   id: number;
   provider_id: number;
   branch_id?: number | null;
@@ -84,6 +87,9 @@ const exceptionReasons: Record<string, string> = {
   standard_list_not_identified: "The page was not identified as a standardised price list.",
   amount_not_uniquely_supported: "The source quotation does not uniquely support this amount.",
   source_row_not_independently_preserved: "The complete source row could not be independently matched.",
+  additional_service_conditions_or_unclear: "The service name is unclear or includes a condition that needs review.",
+  additional_service_context_not_confirmed: "The page does not clearly identify this as an additional funeral service.",
+  conflicting_service_amounts: "Different amounts or price types were found for this service.",
 };
 
 function formatAmount(row: PriceEvidence) {
@@ -98,6 +104,12 @@ export default function PricingReviewPage() {
   const [token, setToken] = useState("");
   const [tokenInput, setTokenInput] = useState("");
   const [items, setItems] = useState<PriceEvidence[]>([]);
+  const [visibleCount, setVisibleCount] = useState(20);
+  const [archiveState, setArchiveState] = useState<"active"|"archived">("active");
+  const [selectedPrices, setSelectedPrices] = useState<number[]>([]);
+  const [archiveReason, setArchiveReason] = useState("");
+  const [archiveBusy, setArchiveBusy] = useState(false);
+  const [sourceExpanded, setSourceExpanded] = useState(false);
   const [sources, setSources] = useState<SourcePermission[]>([]);
   const [waitingCandidates, setWaitingCandidates] = useState<WaitingCandidate[]>([]);
   const [recentChecks, setRecentChecks] = useState<WaitingCandidate[]>([]);
@@ -125,7 +137,7 @@ export default function PricingReviewPage() {
     if (!token) return;
     try {
       const [priceResponse, sourceResponse, queueResponse] = await Promise.all([
-        apiFetch(`${API}/api/v1/evidence/pricing?review_status=exceptions&limit=500`),
+        apiFetch(`${API}/api/v1/evidence/pricing?review_status=exceptions&limit=500&archive_state=${archiveState}`),
         apiFetch(`${API}/api/v1/enrichment/sources`),
         apiFetch(`${API}/api/v1/overture/pricing-enrichment/queue?status=awaiting_permission&limit=500`),
       ]);
@@ -145,11 +157,23 @@ export default function PricingReviewPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load pending price evidence.");
     }
-  }, [apiFetch, token]);
+  }, [apiFetch, token, archiveState]);
 
   useEffect(() => {
     if (token) void load();
   }, [load, token]);
+
+  async function updateArchive() {
+    if (!selectedPrices.length || archiveReason.trim().length < 3) return;
+    setArchiveBusy(true); setError(""); setNotice("");
+    try {
+      const response = await apiFetch(`${API}/api/v1/evidence/pricing/archive`, {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({evidence_ids:selectedPrices,action:archiveState==="active"?"archive":"unarchive",reason:archiveReason.trim()})});
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "Could not update the price archive.");
+      setNotice(data.message); setSelectedPrices([]); setArchiveReason(""); await load();
+    } catch (err) { setError(err instanceof Error ? err.message : "Could not update the price archive."); }
+    finally { setArchiveBusy(false); }
+  }
 
   async function decide(row: PriceEvidence, decision: "approved" | "rejected") {
     setBusyId(row.id);
@@ -262,36 +286,14 @@ export default function PricingReviewPage() {
     }
   }
 
-    if (!token) {
-    return (
-      <main className="admin-shell modern-pricing">
-        <header className="admin-header">
-          <div>
-            <p className="eyebrow">WAYLANTA ADMIN</p>
-            <h1>Price verification</h1>
-            <p>Sign in with your reviewer bearer token to inspect automatically extracted prices and decide whether each amount is supported by its cited provider source.</p>
-          </div>
-          <Link className="secondary-button" href="/admin">Back to admin</Link>
-        </header>
-        {error && <div className="alert alert-error">{error}</div>}
-        <section className="admin-card">
-          <form onSubmit={(event) => { event.preventDefault(); setError(""); setToken(tokenInput.trim()); }}>
-            <label htmlFor="price-review-token">Reviewer bearer token</label>
-            <div className="provider-actions" style={{ marginTop: 10 }}>
-              <input id="price-review-token" type="password" autoComplete="off" value={tokenInput}
-                onChange={(event) => setTokenInput(event.target.value)} placeholder="Paste reviewer token"
-                required style={{ flex: "1 1 320px", minWidth: 0, border: "1px solid #dfe4dd", borderRadius: 5, padding: 12 }} />
-              <button className="primary-button" type="submit">Access price review</button>
-            </div>
-            <p className="admin-footnote">The token is held in page memory only and is not saved to browser storage.</p>
-          </form>
-        </section>
-      </main>
-    );
+  if (!token) {
+    return <main className="admin-shell modern-admin login-shell"><div className="login-card glass-panel"><div className="brand-mark"><BrandMark/></div><p className="overline">WAYLANTA / PRICE REVIEW</p><h1>Welcome back.</h1><p>Sign in to review extracted prices and their sources.</p>{error&&<div className="modern-alert error" role="alert">{error}</div>}<form onSubmit={event=>{event.preventDefault();setError("");setToken(tokenInput.trim());}}><label htmlFor="price-review-token">Reviewer token</label><input id="price-review-token" type="password" autoComplete="off" value={tokenInput} onChange={event=>setTokenInput(event.target.value)} placeholder="Enter your reviewer token" required/><button className="modern-btn primary" type="submit">Sign in →</button></form><small>Your token stays in this page’s memory and is cleared when you sign out or reload.</small><Link className="pricing-login-back" href="/admin">← Back to admin</Link></div></main>;
   }
 
   return (
-    <main className="admin-shell modern-pricing">
+    <main className="pricing-workspace modern-pricing">
+      <aside className="modern-sidebar pricing-sidebar"><Link className="modern-brand" href="/admin"><span className="brand-mark"><BrandMark/></span><span>Waylanta<small>ADMIN WORKSPACE</small></span></Link><span className="nav-label">WORKSPACE</span><nav aria-label="Admin navigation"><Link href="/admin">◫ <span>Overview</span></Link><Link href="/admin#activity">◷ <span>Activity</span></Link><Link href="/admin#exceptions">◇ <span>Review queues</span></Link><Link href="/admin/pricing" className="nav-active">▤ <span>Price review</span></Link></nav><div className="sidebar-footer">Price evidence <small>Directory management</small></div></aside>
+      <div className="pricing-main"><div className="pricing-topbar"><span>WORKSPACE <b>/</b> PRICE REVIEW</span><Link href="/admin">← Back to overview</Link></div><div className="pricing-content">
       <header className="admin-header">
         <div>
           <p className="eyebrow">WAYLANTA ADMIN · PRICE EVIDENCE</p>
@@ -315,6 +317,55 @@ export default function PricingReviewPage() {
       <section className="admin-card">
         <div className="card-heading">
           <div>
+            <h2>Pending extracted prices</h2>
+            <p>These extracts need a closer look. Some may already be visible as unverified; check the provider, service and source before deciding.</p>
+          </div>
+          <span className="count-chip">{items.length} {archiveState==="active"?"awaiting review":"archived"}</span>
+        </div>
+        <div className="price-review-view"><label>View <select value={archiveState} onChange={event=>{setArchiveState(event.target.value as "active"|"archived");setSelectedPrices([]);setArchiveReason("");setVisibleCount(20);}}><option value="active">Active prices</option><option value="archived">Archived prices</option></select></label><small>Archiving only hides a price from this review list. It does not approve, reject or change its public visibility.</small></div>
+        {items.length === 0 ? (
+          <div className="empty-state"><strong>{archiveState==="active"?"No pending prices":"No archived prices"}</strong><p>{archiveState==="active"?"Extracted prices will appear here when eligible candidates complete enrichment.":"Archived price evidence will appear here."}</p></div>
+        ) : (
+          <><div className="pricing-bulk"><label><input type="checkbox" checked={items.slice(0,visibleCount).every(row=>selectedPrices.includes(row.id))} onChange={event=>setSelectedPrices(event.target.checked?items.slice(0,visibleCount).map(row=>row.id):[])}/> Select all shown</label><span>{selectedPrices.length} selected</span><label className="pricing-sr-only" htmlFor="price-archive-reason">Reason for this action</label><input id="price-archive-reason" value={archiveReason} onChange={event=>setArchiveReason(event.target.value)} placeholder="Reason for this action" maxLength={1000}/><button type="button" className="secondary-button" disabled={archiveBusy||!selectedPrices.length||archiveReason.trim().length<3} onClick={()=>void updateArchive()}>{archiveBusy?"Saving…":archiveState==="active"?"Archive selected":"Restore selected"}</button></div><div className="provider-list">
+            {items.slice(0, visibleCount).map((row) => {
+              const provenance = row.evidence_payload?.provenance || {};
+              return (
+                <article className="provider-row price-review-row" key={row.id}>
+                  <input type="checkbox" className="price-review-select" aria-label={`Select ${row.service_name} for ${row.source_name}`} checked={selectedPrices.includes(row.id)} onChange={event=>setSelectedPrices(event.target.checked?[...selectedPrices,row.id]:selectedPrices.filter(id=>id!==row.id))}/>
+                  <div className="provider-info">
+                    <strong>{row.service_name}</strong><span>{row.source_name}</span>
+                    {row.archive && <small>Archived by {row.archive.actor}: {row.archive.reason}</small>}
+                    {row.option_group_name && <span>Option: {row.option_group_name}</span>}
+                    <span>{formatAmount(row)} · {row.service_category.replace(/_/g, " ")} · {row.fee_type.replace(/_/g, " ")}</span>
+                    <small>Provider #{row.provider_id} · Branch {row.branch_id ?? "provider-wide"} · Overture candidate #{provenance.overture_candidate_id ?? "not linked"} · GERS {provenance.gers_id ?? "not recorded"}</small>
+                    <small>{provenance.extraction_method || "manual capture"} · Parser {provenance.parser_version || "not recorded"} · Confidence {typeof provenance.extraction_confidence === "number" ? `${Math.round(provenance.extraction_confidence * 100)}%` : "not supplied"} · Retrieved {new Date(row.source_retrieved_at).toLocaleString("en-GB")}</small>
+                    {provenance.source_format && <small>Source format: {provenance.source_format}{provenance.source_page_number ? ` · PDF page ${provenance.source_page_number}` : ""}</small>}
+                    <small>Review needed: {row.review_status === "auto_approved" ? "The automatic check has expired; re-run enrichment to refresh the source." : row.review_notes || exceptionReasons[row.evidence_payload?.automatic_decision?.reason || ""] || "This price has not yet been assessed against the current automatic rules."}</small>
+                    <div className="review-note">
+                      <strong>Source quotation</strong>
+                      <p>“{row.evidence_excerpt || "No quotation supplied"}”</p>
+                      <p><strong>Source:</strong> {row.source_name} · permission record #{row.source_permission_id ?? provenance.source_permission_id ?? "not recorded"}</p>
+                      <p><strong>Source hash:</strong> {row.evidence_sha256}</p>
+                      <a href={row.source_url} target="_blank" rel="noreferrer">Open cited price source ↗</a>
+                    </div>
+                  </div>
+                  <div className="provider-actions price-review-actions">
+                    <span className="status-pill status-needs_review">{row.review_status === "requires_update" ? "Source needs updating" : row.review_status === "auto_approved" ? "Automatic check expired" : "Rule-extracted · Not verified"}</span>
+                    {archiveState === "active" && <><button className="primary-button" disabled={busyId === row.id} onClick={() => void decide(row, "approved")}>
+                      {busyId === row.id ? "Saving…" : "Approve as verified"}
+                    </button>
+                    <button className="secondary-button" disabled={busyId === row.id} onClick={() => void decide(row, "rejected")}>Reject price</button></>}
+                  </div>
+                </article>
+              );
+            })}
+            {items.length > 20 && <div className="pricing-pagination"><span>Showing {Math.min(visibleCount, items.length)} of {items.length}</span>{visibleCount < items.length && <button type="button" className="secondary-button" onClick={()=>setVisibleCount(count=>count+20)}>Show more</button>}{visibleCount > 20 && <button type="button" className="secondary-button" onClick={()=>{setVisibleCount(20);setSelectedPrices([]);}}>Show fewer</button>}</div>}
+          </div></>
+        )}
+      </section>
+      <section className="admin-card">
+        <div className="card-heading">
+          <div>
             <h2>Provider website source approvals</h2>
             <p>Rule-based price extraction runs only after an Overture-linked provider website has been technically screened. Overture-supplied first-party URLs are permitted automatically unless explicitly blocked. robots.txt is a crawl instruction, not a licence or permission.</p>
           </div>
@@ -333,11 +384,13 @@ export default function PricingReviewPage() {
                 <button className="secondary-button" disabled={!candidate.website_url || sourceBusy} onClick={() => {
                   setSourceProviderId(String(candidate.provider_id));
                   setSourceUrl(candidate.website_url || "");
+                  setSourceExpanded(true);
                 }}>Use website for source registration</button>
               </article>
             ))}
           </div>
         )}
+        <details className="source-management" open={sourceExpanded} onToggle={event=>setSourceExpanded(event.currentTarget.open)}><summary>Manage website sources <span>{sources.length} registered</span></summary>
         <form className="source-permission-form" onSubmit={(event) => void registerSource(event)}>
           <label>Provider ID
             <input type="number" min="1" required value={sourceProviderId} onChange={(event) => setSourceProviderId(event.target.value)} placeholder="e.g. 123" />
@@ -371,51 +424,7 @@ export default function PricingReviewPage() {
           ))}
           {sources.length === 0 && <p className="empty-state">No provider website sources registered yet.</p>}
         </div>
-      </section>
-      <section className="admin-card">
-        <div className="card-heading">
-          <div>
-            <h2>Pending extracted prices</h2>
-            <p>Pending rule-extracted prices are labelled as unverified. Prices whose source changed or whose automatic check expired are hidden until refreshed.</p>
-          </div>
-          <span className="count-chip">{items.length} awaiting review</span>
-        </div>
-        {items.length === 0 ? (
-          <div className="empty-state"><strong>No pending prices</strong><p>Extracted prices will appear here when eligible candidates complete enrichment.</p></div>
-        ) : (
-          <div className="provider-list">
-            {items.map((row) => {
-              const provenance = row.evidence_payload?.provenance || {};
-              return (
-                <article className="provider-row price-review-row" key={row.id}>
-                  <div className="provider-info">
-                    <strong>{row.service_name}</strong>
-                    {row.option_group_name && <span>Option: {row.option_group_name}</span>}
-                    <span>{formatAmount(row)} · {row.service_category.replace(/_/g, " ")} · {row.fee_type.replace(/_/g, " ")}</span>
-                    <small>Provider #{row.provider_id} · Branch {row.branch_id ?? "provider-wide"} · Overture candidate #{provenance.overture_candidate_id ?? "not linked"} · GERS {provenance.gers_id ?? "not recorded"}</small>
-                    <small>{provenance.extraction_method || "manual capture"} · Parser {provenance.parser_version || "not recorded"} · Confidence {typeof provenance.extraction_confidence === "number" ? `${Math.round(provenance.extraction_confidence * 100)}%` : "not supplied"} · Retrieved {new Date(row.source_retrieved_at).toLocaleString("en-GB")}</small>
-                    {provenance.source_format && <small>Source format: {provenance.source_format}{provenance.source_page_number ? ` · PDF page ${provenance.source_page_number}` : ""}</small>}
-                    <small>Review needed: {row.review_status === "auto_approved" ? "The automatic check has expired; re-run enrichment to refresh the source." : row.review_notes || exceptionReasons[row.evidence_payload?.automatic_decision?.reason || ""] || "This price has not yet been assessed against the current automatic rules."}</small>
-                    <div className="review-note">
-                      <strong>Source quotation</strong>
-                      <p>“{row.evidence_excerpt || "No quotation supplied"}”</p>
-                      <p><strong>Source:</strong> {row.source_name} · permission record #{row.source_permission_id ?? provenance.source_permission_id ?? "not recorded"}</p>
-                      <p><strong>Source hash:</strong> {row.evidence_sha256}</p>
-                      <a href={row.source_url} target="_blank" rel="noreferrer">Open cited price source ↗</a>
-                    </div>
-                  </div>
-                  <div className="provider-actions price-review-actions">
-                    <span className="status-pill status-needs_review">{row.review_status === "requires_update" ? "Source needs updating" : row.review_status === "auto_approved" ? "Automatic check expired" : "Rule-extracted · Not verified"}</span>
-                    <button className="primary-button" disabled={busyId === row.id} onClick={() => void decide(row, "approved")}>
-                      {busyId === row.id ? "Saving…" : "Approve as verified"}
-                    </button>
-                    <button className="secondary-button" disabled={busyId === row.id} onClick={() => void decide(row, "rejected")}>Reject price</button>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        )}
+        </details>
       </section>
       <section className="admin-card">
         <div className="card-heading">
@@ -450,6 +459,7 @@ export default function PricingReviewPage() {
         )}
       </section>
       <footer className="admin-footnote">Approval changes only this price evidence record. It does not alter provider identity, branch information or provider publication status.</footer>
+      </div></div>
     </main>
   );
 }

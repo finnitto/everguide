@@ -82,6 +82,7 @@ NON_REQUEUEABLE_STATES = {
     "completed",
     "no_prices_found",
     "blocked",
+    "review_required",
 }
 
 
@@ -309,7 +310,7 @@ def queue_overture_candidate_for_pricing(
         return False
     current = evidence.get(PRICING_ENRICHMENT_KEY)
     current = dict(current) if isinstance(current, dict) else {}
-    reprocessable_terminal_states = {"completed", "no_prices_found", "blocked", "failed"}
+    reprocessable_terminal_states = {"completed", "no_prices_found", "blocked", "failed", "review_required"}
     if current.get("status") in NON_REQUEUEABLE_STATES and not (
             force_retry and current.get("status") in reprocessable_terminal_states):
         return False
@@ -1463,7 +1464,7 @@ def _set_candidate_pricing_status(
     marker.update({"status": status, "updated_at": _now().isoformat()})
     if extra:
         marker.update(extra)
-    terminal_statuses = {"completed", "no_prices_found", "blocked", "needs_source", "awaiting_permission", "awaiting_provider", "failed"}
+    terminal_statuses = {"completed", "no_prices_found", "blocked", "needs_source", "awaiting_permission", "awaiting_provider", "failed", "review_required"}
     run_id = marker.get("overture_run_id")
     if status in terminal_statuses and run_id and marker.get("run_terminal_status") != status:
         # Serialize terminal-counter updates for tasks belonging to the same
@@ -1477,7 +1478,7 @@ def _set_candidate_pricing_status(
             .one_or_none())
         if run:
             metadata = dict(((run.outcomes or {}).get("_meta") or {}))
-            if metadata.get("run_type") in {"enrichment_retry", "price_retry"}:
+            if metadata.get("run_type") in {"enrichment_retry", "price_retry", "new_listing_scan", "new_listing_pilot"}:
                 outcomes = dict(metadata.get("pricing_enrichment_outcomes") or {})
                 prior_status = marker.get("run_terminal_status")
                 if prior_status:
@@ -1497,6 +1498,9 @@ def _set_candidate_pricing_status(
                 elif int(run.records_processed or 0) >= int(run.records_received or 0):
                     if int(metadata.get("pricing_enrichment_terminal") or 0) >= int(metadata.get("pricing_enrichment_queued") or 0):
                         run.status = "completed"
+                        if metadata.get("run_type") in {"new_listing_scan", "new_listing_pilot"}:
+                            metadata["phase"] = "complete"
+                            run.outcomes = {**(run.outcomes or {}), "_meta": metadata}
                         run.completed_at = _now()
                     else:
                         run.status = "price_enrichment"
@@ -1520,11 +1524,50 @@ def _branch_context(candidate: OvertureCandidate, branch) -> str:
     )
 
 
-PRICE_AUTO_APPROVAL_VERSION = "standard-price-auto-approval-v1"
+def _place_price_is_relevant(candidate: OvertureCandidate, price: dict, pages: list[dict]) -> bool:
+    """Require the same source page to identify the place and a burial-related fee."""
+    page = next((p for p in pages if p.get('url') == price.get('source_page_url')
+                 and p.get('source_page_number') == price.get('source_page_number')), None)
+    if not page:
+        return False
+    name = normalise_identity_name(candidate.candidate_name)
+    postcode = normalise_postcode(candidate.postcode)
+    text = str(page.get('title') or '') + ' ' + str(page.get('text') or '')
+    page_name = normalise_identity_name(str(page.get('title') or '') + ' ' + str(page.get('text') or '')[:1500])
+    postcodes = {normalise_postcode(p) for p in re.findall(r'\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b', text, re.I)}
+    quote = str(price.get('source_quote') or '') + ' ' + str(price.get('service_name') or '')
+    return bool(name and len(name) >= 8 and name in page_name and postcode and postcode in postcodes
+                and re.search(r'\b(?:burial|interment|grave|graves|plot|cremation|crematorium|cemetery|memorial|funeral|ashes|urn|headstone)\b', quote, re.I))
 
 
-def _price_auto_approval_reason(price: dict, pages: list[dict], permission: SourcePermission, provider: Provider) -> str | None:
-    """Approve only an explicit standard-list package row on an authorised source."""
+PRICE_AUTO_APPROVAL_VERSION = "source-row-auto-approval-v2"
+
+
+def _pdf_quote_has_single_positioned_row(page: dict, quote: str) -> bool:
+    """Corroborate a reconstructed PDF quote against one unambiguous visual row."""
+    fragments = [item for item in page.get('positioned_fragments') or []
+                 if isinstance(item, dict) and isinstance(item.get('x'), (int, float))
+                 and isinstance(item.get('y'), (int, float)) and item.get('text')]
+    for value in fragments:
+        text = _normalise_space(value['text'])
+        if not re.fullmatch(r'£\s*\d[\d,]*(?:\.\d{2})?', text):
+            continue
+        row = [item for item in fragments if abs(item['y'] - value['y']) <= 1.6]
+        amounts = [item for item in row if GBP_AMOUNT.search(str(item['text']))]
+        if (len(amounts) != 1 or any(re.search(r'[*†‡]', str(item['text'])) for item in row)
+                or any(item is not value and 0 < item['x'] - value['x'] <= 25
+                                    and re.fullmatch(r'[\d,.]+', _normalise_space(item['text'])) for item in row)):
+            continue
+        labels = sorted((item for item in row if item['x'] < value['x'] and not GBP_AMOUNT.search(str(item['text']))
+                         and re.search(r'[A-Za-z]{2,}', str(item['text']))), key=lambda item: item['x'])
+        reconstructed = _normalise_space(' '.join(str(item['text']).strip(' •·') for item in labels) + ' | ' + text)
+        if reconstructed.casefold() == quote.casefold():
+            return True
+    return False
+
+
+def _price_auto_approval_reason(price: dict, pages: list[dict], permission: SourcePermission, provider: Provider, *, all_prices: list[dict] | None = None) -> str | None:
+    """Check clearly identified packages and unconditional additional services."""
     source_url = str(price.get("source_page_url") or "")
     parsed = urllib.parse.urlsplit(source_url)
     host = (parsed.hostname or "").lower().removeprefix("www.")
@@ -1533,28 +1576,50 @@ def _price_auto_approval_reason(price: dict, pages: list[dict], permission: Sour
             or parsed.scheme != "https" or not domain
             or not (host == domain or host.endswith("." + domain))):
         return "source_permission_or_domain"
-    if price.get("currency") != "GBP" or price.get("fee_type") != "package":
+    additional = price.get('service_category') == 'additional_product_service' and price.get('fee_type') == 'item'
+    if price.get("currency") != "GBP" or (price.get("fee_type") != "package" and not additional):
         return "not_a_gbp_package"
     if price.get("price_basis") != "fixed" or price.get("amount_upper") is not None or price["amount"] <= 0:
         return "variable_or_zero_price"
     patterns = {
-        ("attended_funeral", "attended_funeral"): r"attended\s+funeral",
+        ("attended_funeral", "attended_funeral"): r"attended\s+funeral(?:\s*\(funeral\s+director['’]s?\s+charges?\s+only\))?",
         ("unattended_funeral", "unattended_funeral"): r"unattended\s+funeral",
-        ("unattended_funeral", "unattended_cremation"): r"cremation",
-        ("unattended_funeral", "unattended_burial"): r"burial",
+        ("unattended_funeral", "unattended_cremation"): r"cremation(?:\s*\(funeral\s+director['’]s?\s+charges?\s+plus\s+the\s+cremation\s+fee\))?",
+        ("unattended_funeral", "unattended_burial"): r"burial(?:\s*\(funeral\s+director['’]s?\s+charges?\s+only\))?",
     }
     label = patterns.get((price.get("standard_price_list_section"), price.get("service_category")))
     quote = _normalise_space(price.get("source_quote") or "")
+    if additional:
+        name = _normalise_space(price.get('service_name') or '')
+        group = _normalise_space(price.get('option_group_name') or '')
+        if (len(name) < 3 or not re.search(r'[A-Za-z]{3}', name)
+                or re.search(r'[*†‡]|\b(?:from|starting|per|each|minimum|maximum|subject to|if|when|depending|additional fees?|excluding|excludes?|plus|on request|after|before|weekends?|outside|out of|prior to|on funeral day)\b|\bfor\b.{0,40}\b(?:clients|customers|residents)\b', name, re.I)):
+            return 'additional_service_conditions_or_unclear'
+        if not (price.get('standard_price_list_section') == 'additional_products'
+                or re.search(r'\badditional\b', group, re.I)):
+            return 'additional_service_context_not_confirmed'
+        label = re.escape(name)
+        if all_prices is not None:
+            for other in all_prices:
+                if (other is not price and other.get('service_category') == 'additional_product_service'
+                        and _normalise_space(other.get('service_name') or '').casefold() == name.casefold()
+                        and (other.get('amount') != price.get('amount') or other.get('amount_upper') != price.get('amount_upper')
+                             or other.get('price_basis') != price.get('price_basis'))):
+                    return 'conflicting_service_amounts'
     if not label or not re.fullmatch(label + r"\s*[:|–—-]?\s*£\s*[\d,]+(?:\.\d{2})?\s*", quote, re.I):
         return "ambiguous_service_or_price"
     if _explicit_gbp_amounts(quote) != {price["amount"]}:
         return "amount_not_uniquely_supported"
     page = next((p for p in pages if p.get("url") == source_url
                  and p.get("source_page_number") == price.get("source_page_number")), None)
-    if not page or not re.search(r"standardi[sz]ed\s+price\s+list", str(page.get("title") or "") + " " + str(page.get("text") or ""), re.I):
+    page_text = str(page.get('title') or '') + ' ' + str(page.get('text') or '') if page else ''
+    if not page or not (re.search(r"standardi[sz]ed\s+price\s+list", page_text, re.I)
+                        or (additional and re.search(r'\bfuneral\b', page_text, re.I)
+                            and re.search(r'\badditional\b', page_text, re.I))):
         return "standard_list_not_identified"
-    if not page or not any(_normalise_space(line).casefold() == quote.casefold()
-                           for line in (page.get("lines") or str(page.get("text") or "").splitlines())):
+    if not (any(_normalise_space(line).casefold() == quote.casefold()
+                for line in (page.get("lines") or str(page.get("text") or "").splitlines()))
+            or (page.get('source_format') == 'pdf' and _pdf_quote_has_single_positioned_row(page, quote))):
         return "source_row_not_independently_preserved"
     return None
 
@@ -1562,15 +1627,15 @@ def _price_auto_approval_reason(price: dict, pages: list[dict], permission: Sour
 def _automatically_approve_price(db: Session, row: PricingEvidence, candidate: OvertureCandidate) -> None:
     now = _now()
     row.review_status = "auto_approved"
-    row.reviewed_by = "system:standard-price-auto-approval-v1"
+    row.reviewed_by = f"system:{PRICE_AUTO_APPROVAL_VERSION}"
     row.reviewed_at = now
-    row.review_notes = "Automatically checked against an explicit standard price-list row; not reviewed by a person."
+    row.review_notes = "Automatically checked against an explicit source price row; not reviewed by a person."
     row.expires_at = now + timedelta(days=90)
     payload = dict(row.evidence_payload or {})
     provenance = dict(payload.get("provenance") or {})
     provenance["verification_status"] = "automatically_checked"
     payload["provenance"] = provenance
-    payload["automatic_decision"] = {"version": PRICE_AUTO_APPROVAL_VERSION, "reason": "explicit_standard_package_row"}
+    payload["automatic_decision"] = {"version": PRICE_AUTO_APPROVAL_VERSION, "reason": "explicit_additional_service_row" if row.service_category == 'additional_product_service' else "explicit_standard_package_row"}
     row.evidence_payload = payload
     db.flush()
     db.add(AuditEvent(entity_type="pricing_evidence", entity_id=row.id,
@@ -1590,7 +1655,7 @@ def _persist_extracted_prices(
     created = 0
     already_present = 0
     for price in prices:
-        auto_reason = _price_auto_approval_reason(price, pages, source_permission, provider)
+        auto_reason = _price_auto_approval_reason(price, pages, source_permission, provider, all_prices=prices)
         group_name = price.get("option_group_name")
         option_group_id = _option_group_id(provider.id, candidate.branch_id, group_name)
         existing = (
@@ -1616,6 +1681,7 @@ def _persist_extracted_prices(
             # Reprocessing with a newer deterministic parser should refresh
             # unreviewed evidence in place, rather than leave old generic labels
             # beside newly classified rows. Reviewed evidence remains immutable.
+            previously_auto_approved = pending.review_status == 'auto_approved'
             pending.service_category = price["service_category"]
             pending.service_name = price["service_name"]
             pending.option_group_id = option_group_id
@@ -1666,6 +1732,10 @@ def _persist_extracted_prices(
                 payload = dict(pending.evidence_payload)
                 payload["automatic_decision"] = {"version": PRICE_AUTO_APPROVAL_VERSION, "reason": auto_reason}
                 pending.evidence_payload = payload
+                if previously_auto_approved:
+                    db.add(AuditEvent(entity_type='pricing_evidence', entity_id=pending.id,
+                        action='automatic_price_recheck_held', actor=f'system:{PRICE_AUTO_APPROVAL_VERSION}',
+                        detail={'candidate_id': candidate.id, 'reason': auto_reason}))
             already_present += 1
             continue
         if matching or any(row.review_status != "pending" for row in existing):
@@ -1942,23 +2012,34 @@ def enrich_overture_candidate_prices(self, candidate_id: int):
 
         payload = _extract_rule_based_prices(pages)
         prices = _validate_extracted_prices(payload, pages)
+        rejected_unrelated = 0
+        persist_pages = pages
+        if provider.provider_type in {'cemetery', 'crematorium', 'woodland_burial'}:
+            relevant = [price for price in prices if _place_price_is_relevant(candidate, price, pages)]
+            rejected_unrelated = len(prices) - len(relevant)
+            prices = relevant
+            accepted_pages = {(p.get('source_page_url'), p.get('source_page_number')) for p in prices}
+            persist_pages = [page for page in pages if (page.get('url'), page.get('source_page_number')) in accepted_pages]
         created, already_present = _persist_extracted_prices(
-            db, candidate, provider, pages, prices,
+            db, candidate, provider, persist_pages, prices,
             source_permission=source_permission,
         )
+        pricing_status = 'review_required' if rejected_unrelated else ('completed' if prices else 'no_prices_found')
         _set_candidate_pricing_status(
-            db, candidate, "completed" if prices else "no_prices_found",
+            db, candidate, pricing_status,
             extra={
                 "completed_at": _now().isoformat(),
                 "pages_checked": fetch_diagnostics.get("pages_fetched", 0),
                 "pages_with_explicit_prices": len(pages),
                 "fetch_diagnostics": fetch_diagnostics,
                 "prices_extracted": len(prices),
+                "unmatched_prices_skipped": rejected_unrelated,
                 "price_records_created": created,
                 "price_records_already_present": already_present,
                 "extraction_method": "deterministic_rules",
                 "parser_version": PRICE_PARSER_VERSION,
-                "last_error": None if prices else "No explicit GBP prices could be verified in the fetched page quotations.",
+                "last_error": ('Potential prices were skipped because the source page did not establish a place-specific burial or cremation fee.'
+                               if rejected_unrelated else None if prices else 'No explicit GBP prices could be verified in the fetched page quotations.'),
             },
         )
         db.add(AuditEvent(
@@ -1978,7 +2059,7 @@ def enrich_overture_candidate_prices(self, candidate_id: int):
         ))
         db.commit()
         return {
-            "status": "completed" if prices else "no_prices_found",
+            "status": pricing_status,
             "candidate_id": candidate_id,
             "pages_checked": fetch_diagnostics.get("pages_fetched", 0),
             "prices_extracted": len(prices),

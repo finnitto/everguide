@@ -148,3 +148,12 @@ def test_overture_coordinate_conflict_routes_to_exception_review():
     )
     assert result["outcome"] == "exception_review"
     assert "overture_coordinate_conflict" in result["reasons"]
+
+
+def test_core_assessment_holds_explicit_director_with_conflicting_florist_taxonomy():
+    from app.overture_approval import assess_overture_candidate
+    result = assess_overture_candidate({'name':'Lilley Funeral Directors Ltd.', 'taxonomy_primary':'florist'},
+                                      geography_scope='england', point_in_england=True, include_related=False)
+    assert result['outcome'] == 'exception_review'
+    assert result['service_class'] == 'service_category_conflict'
+    assert 'conflicting_service_category_evidence' in result['reasons']

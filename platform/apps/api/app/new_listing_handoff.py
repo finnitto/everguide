@@ -1,0 +1,201 @@
+"""Conservative new-listing destination checks and draft-only insertion."""
+from datetime import datetime, timezone
+from difflib import SequenceMatcher
+from decimal import Decimal
+import math
+from urllib.parse import urlsplit
+
+from sqlalchemy import func, text
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.candidate_quality import (
+    OVERTURE_CORE_SERVICE_CLASSES, OVERTURE_IMPORT_SERVICE_TYPES, classify_service, is_valid_uk_postcode,
+    normalise_identity_name, normalise_postcode,
+)
+from app.models import AuditEvent, Branch, OvertureCandidate, PricingEvidence, Provider, ProviderAccessRequest, SourceObservation
+
+
+class PriceTransfer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    service_category: str = Field(min_length=1, max_length=60)
+    service_name: str = Field(min_length=1, max_length=240)
+    fee_type: str = Field(min_length=1, max_length=60)
+    amount: Decimal = Field(ge=0)
+    amount_upper: Decimal | None = Field(default=None, ge=0)
+    currency: str = Field(default="GBP", min_length=3, max_length=3)
+    price_basis: str = Field(default="fixed", max_length=24)
+    option_group_id: str | None = Field(default=None, max_length=64)
+    option_group_name: str | None = Field(default=None, max_length=240)
+    includes: list = Field(default_factory=list)
+    excludes: list = Field(default_factory=list)
+    applicability: dict = Field(default_factory=dict)
+    source_name: str = Field(min_length=1, max_length=240)
+    source_url: str = Field(min_length=1, max_length=1000)
+    source_rights_basis: str = Field(min_length=1, max_length=4000)
+    source_retrieved_at: datetime
+    evidence_sha256: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-fA-F]{64}$")
+    evidence_excerpt: str | None = Field(default=None, max_length=10000)
+    evidence_payload: dict = Field(default_factory=dict)
+    effective_from: datetime | None = None
+    effective_to: datetime | None = None
+    expires_at: datetime | None = None
+
+
+class PreparedListing(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    record: dict
+    source_release: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}\.\d+$")
+    first_party_evidence: dict
+    prices: list[PriceTransfer] = Field(default_factory=list, max_length=500)
+
+
+def _lock_destination_for_insert(db):
+    """Serialize duplicate checks with all concurrent destination table writes.
+
+    Restrict production writes to PostgreSQL. SQLite is only used in tests.
+    Locks are released at transaction end and also cover pending registrations.
+    """
+    if db.bind.dialect.name == "postgresql":
+        db.execute(text("LOCK TABLE overture_candidates, providers, branches, provider_access_requests IN SHARE ROW EXCLUSIVE MODE"))
+    elif db.bind.dialect.name != "sqlite":
+        raise RuntimeError("Unsupported database for safe handoff")
+
+
+def _similar_name(left: str, right: str) -> bool:
+    a, b = normalise_identity_name(left), normalise_identity_name(right)
+    return bool(a and b and (a == b or (min(len(a), len(b)) >= 5 and SequenceMatcher(None, a, b).ratio() >= 0.86)))
+
+
+def preview_destination(db, raw: dict) -> dict:
+    """Classify a single proposed Overture record against current destination data.
+
+    `ready_for_further_checks` is not a publication decision or a reservation.
+    Missing data, questionable category and possible duplicates fail closed.
+    """
+    gers_id = str(raw.get("gers_id") or "").strip()
+    name = str(raw.get("name") or "").strip()
+    postcode = normalise_postcode(raw.get("postcode"))
+    category = classify_service(name=name, basic_category=raw.get("basic_category"),
+                                taxonomy_primary=raw.get("taxonomy_primary"), include_related=True)
+    reasons = []
+    if not gers_id or len(gers_id) > 80 or not name or not is_valid_uk_postcode(raw.get("postcode")):
+        reasons.append("missing_or_invalid_identity_or_postcode")
+    if category not in OVERTURE_CORE_SERVICE_CLASSES:
+        reasons.append("category_not_confirmed_in_scope")
+    if gers_id and db.query(OvertureCandidate.id).filter_by(gers_id=gers_id).first():
+        return {"status": "skip_existing_overture_id", "reasons": ["existing_overture_id"], "service_class": category}
+
+    if name and postcode:
+        for branch, provider in (db.query(Branch, Provider).join(Provider)
+                .filter(func.replace(func.upper(Branch.postcode), " ", "") == postcode).all()):
+            if _similar_name(name, branch.branch_name) or _similar_name(name, provider.trading_name):
+                reasons.append("possible_existing_listing")
+                break
+
+    # A nearby branch with a slightly different postcode may still be the same
+    # place. This is a conservative review signal, not an automatic merge.
+    try:
+        latitude, longitude = float(raw.get("latitude")), float(raw.get("longitude"))
+        if not math.isfinite(latitude) or not math.isfinite(longitude):
+            raise ValueError("non-finite coordinate")
+        nearby = (db.query(Branch, Provider).join(Provider)
+                  .filter(Branch.latitude.between(latitude - 0.01, latitude + 0.01),
+                          Branch.longitude.between(longitude - 0.02, longitude + 0.02)).all())
+        if any(_similar_name(name, branch.branch_name) or _similar_name(name, provider.trading_name)
+               for branch, provider in nearby) and "possible_existing_listing" not in reasons:
+            reasons.append("possible_existing_nearby_listing")
+    except (TypeError, ValueError):
+        pass
+
+    # Pending business applications are meaningful even before a branch exists.
+    # A request with no postcode but a similar name is held rather than assumed
+    # to describe a different location.
+    for request in db.query(ProviderAccessRequest).filter(ProviderAccessRequest.status == "pending").all():
+        request_postcode = normalise_postcode(request.business_postcode)
+        if _similar_name(name, request.business_name) and (not request_postcode or request_postcode == postcode):
+            reasons.append("possible_pending_business_registration")
+            break
+
+    return {"status": "review" if reasons else "ready_for_further_checks",
+            "reasons": reasons, "service_class": category}
+
+
+def insert_prepared_draft(db, payload: PreparedListing, *, reviewer: str) -> dict:
+    """Insert one new draft and evidence; caller commits or rolls back atomically.
+
+    Existing records and accounts are never updated. This does not publish.
+    The destination rechecks duplicates while holding table write locks.
+    """
+    _lock_destination_for_insert(db)
+    raw = payload.record
+    decision = preview_destination(db, raw)
+    if decision["status"] != "ready_for_further_checks":
+        return decision
+    address = str(raw.get("address_line_1") or raw.get("address") or "").strip()
+    town = str(raw.get("town_city") or raw.get("town") or raw.get("locality") or "").strip()
+    evidence = dict(payload.first_party_evidence)
+    website = str(evidence.get("website_url") or "")
+    parsed = urlsplit(website)
+    try:
+        latitude, longitude = float(raw.get("latitude")), float(raw.get("longitude"))
+        valid_point = math.isfinite(latitude) and math.isfinite(longitude) and -90 <= latitude <= 90 and -180 <= longitude <= 180
+    except (TypeError, ValueError):
+        valid_point = False
+    if (not address or not town or not valid_point or raw.get("geography_scope") != "england"
+            or raw.get("source") != "Overture Places"
+            or (raw.get("source_release") and raw.get("source_release") != payload.source_release)
+            or not isinstance(raw.get("sources_json"), list) or not raw.get("sources_json")
+            or evidence.get("point_in_scope") is not True
+            or evidence.get("verification_status") != "reachable"
+            or evidence.get("robots_allowed") is not True
+            or parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password):
+        return {"status": "review", "reasons": ["prepared_evidence_incomplete"], "service_class": decision["service_class"]}
+    approval = evidence.get("enrichment_approval") or {}
+    if not isinstance(approval, dict) or approval.get("status") not in {"auto_approved", "approved_by_reviewer"}:
+        return {"status": "review", "reasons": ["enrichment_not_approved"], "service_class": decision["service_class"]}
+    for price in payload.prices:
+        if price.amount_upper is not None and price.amount_upper < price.amount:
+            raise ValueError("Price upper amount must not be less than the amount")
+        source = urlsplit(price.source_url)
+        if source.scheme != "https" or not source.hostname or source.username or source.password:
+            raise ValueError("Price evidence requires an HTTPS source")
+
+    service_class = decision["service_class"]
+    name = str(raw["name"]).strip()[:240]
+    provider = Provider(trading_name=name, display_name=name, website=website[:500],
+                        provider_type=OVERTURE_IMPORT_SERVICE_TYPES[service_class],
+                        status="draft", verification_status="unverified", quality_status="unassessed")
+    branch = Branch(branch_name=name, address_line_1=address[:240], town_city=town[:120],
+                    postcode=str(raw["postcode"]).strip()[:12], telephone=str(raw.get("phone") or "")[:40] or None,
+                    website=website[:500], latitude=latitude, longitude=longitude,
+                    status="draft", services=[])
+    provider.branches.append(branch)
+    db.add(provider); db.flush()
+    observation = SourceObservation(provider_id=provider.id, branch_id=branch.id,
+        source_type="overture_places", source_name="Overture Places",
+        source_url="https://docs.overturemaps.org/guides/places/",
+        observed_data={"gers_id": raw["gers_id"], "source_release": payload.source_release,
+                       "sources": raw.get("sources_json") or [], "record": raw}, review_status="pending")
+    db.add(observation); db.flush()
+    evidence["enrichment_approval"] = {**approval, "provider_id": provider.id, "branch_id": branch.id}
+    # Local run IDs and terminal counters have no meaning in the destination.
+    evidence.pop("pricing_enrichment", None)
+    candidate = OvertureCandidate(gers_id=str(raw["gers_id"])[:80], source_release=payload.source_release,
+        candidate_name=name, postcode=branch.postcode, status="enrichment_approved", outcome="enrichment_approved",
+        raw_data=raw, first_party_evidence=evidence,
+        assessment={"outcome": "enrichment_approved", "service_class": service_class,
+                    "publication_gate": {"reason": "awaiting_publication_check"}},
+        source_observation_id=observation.id, provider_id=provider.id, branch_id=branch.id,
+        last_checked_at=datetime.now(timezone.utc))
+    db.add(candidate); db.flush()
+    for price in payload.prices:
+        # Reviews and local source-permission IDs do not travel between databases.
+        db.add(PricingEvidence(provider_id=provider.id, branch_id=branch.id,
+            **price.model_dump(), review_status="pending", source_permission_id=None))
+    db.add(AuditEvent(entity_type="overture_candidate", entity_id=candidate.id,
+        action="new_listing_handoff_imported", actor=reviewer,
+        detail={"gers_id": candidate.gers_id, "source_release": payload.source_release,
+                "price_count": len(payload.prices), "publication": "draft"}))
+    db.flush()
+    return {"status": "inserted_draft", "candidate_id": candidate.id,
+            "price_count": len(payload.prices), "service_class": service_class}

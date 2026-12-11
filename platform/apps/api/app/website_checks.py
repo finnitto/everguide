@@ -114,12 +114,15 @@ def _extract_funeral_provider_data(decoded: str):
     title_match = re.search(r'<title\b[^>]*>(.*?)</title\s*>', decoded, re.I | re.S)
     title_text = html.unescape(re.sub(r'<[^>]+>', ' ', title_match.group(1))).strip() if title_match else ''
     context = (title_text + ' ' + visible).lower()
-    exclusion_terms = ('funeral directory', 'funeral directories', 'compare funeral', 'funeral comparison',
-        'find local funeral directors', 'put you in touch with local', 'cemetery', 'cemeteries',
-        'burial ground', 'crematorium', 'crematoria', 'borough council', 'city council',
-        'county council', 'local authority', 'jobs and careers', 'vacancies', 'login',
-        'sign in', 'admin dashboard')
-    if any(term in context for term in exclusion_terms):
+    # A funeral director may legitimately mention cemeteries, crematoria or
+    # councils in its page body. Treat these as exclusions only when the page
+    # identifies itself as that kind of site, not merely when it mentions one.
+    directory_terms = ('funeral directory', 'funeral directories', 'compare funeral', 'funeral comparison',
+        'find local funeral directors', 'put you in touch with local', 'jobs and careers',
+        'vacancies', 'login', 'sign in', 'admin dashboard')
+    title_only_terms = ('cemetery', 'cemeteries', 'burial ground', 'crematorium', 'crematoria',
+        'borough council', 'city council', 'county council', 'local authority')
+    if any(term in context for term in directory_terms) or any(term in title_text.lower() for term in title_only_terms):
         return None
     funeral_terms = ('funeral director', 'funeral directors', 'funeral service', 'funeral services',
         'funeral home', 'funeral homes', 'undertaker', 'undertakers', 'funeralcare', 'funeral care')
@@ -250,6 +253,82 @@ def _extract_related_business_data(decoded: str, checked_url: str) -> list[dict]
     return results
 
 
+def _extract_place_page_evidence(decoded: str) -> list[dict]:
+    """Extract a named place and postcode only from the same headed section."""
+    clean = re.sub(r'<(script|style|noscript)\b[^>]*>.*?</\1\s*>', ' ', decoded, flags=re.I | re.S)
+    sections = re.split(r'(<h[1-3]\b[^>]*>.*?</h[1-3]\s*>)', clean, flags=re.I | re.S)
+    evidence = []
+    for index in range(1, len(sections) - 1, 2):
+        heading = html.unescape(re.sub(r'<[^>]+>', ' ', sections[index]))
+        heading = re.sub(r'\s+', ' ', heading).strip()
+        if not re.search(r'\b(?:cemetery|crematorium|burial ground)\b', heading, re.I):
+            continue
+        section = html.unescape(re.sub(r'<[^>]+>', ' ', sections[index + 1][:8000]))
+        postcodes = {re.sub(r'\s+', '', p.upper()) for p in re.findall(r'\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b', section, re.I)}
+        if len(postcodes) <= 1:
+            evidence.append({'name': heading[:240], 'postcode': next(iter(postcodes), ''), 'address_text': re.sub(r'\s+', ' ', section).strip()[:800], 'source_type': 'operator_page_section'})
+    # Council pages frequently list several places in a table. Only extract
+    # a name and postcode from the same first cell, never from adjacent rows.
+    for row in re.findall(r'<tr\b[^>]*>.*?</tr\s*>', clean, re.I | re.S)[:500]:
+        cells = re.findall(r'<t[dh]\b[^>]*>(.*?)</t[dh]\s*>', row, re.I | re.S)
+        if not cells:
+            continue
+        cell = re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', cells[0]))).strip()
+        name = cell.split(',')[0].strip()
+        if not re.search(r'\b(?:cemetery|crematorium|burial ground)\b', name, re.I):
+            continue
+        # An official table may place name and address in separate cells.
+        # Only combine the first two cells from this row, never neighbouring
+        # rows or later cells containing dates, fees or other locations.
+        address_cell = ''
+        if len(cells) > 1:
+            address_cell = re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', cells[1]))).strip()
+            if not re.search(r'\b(?:street|st|road|rd|lane|ln|avenue|ave|way|drive|dr|[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})\b', address_cell, re.I):
+                address_cell = ''
+        combined = (cell[len(name):].strip(' ,') + ' ' + address_cell).strip(' ,')
+        postcodes = {re.sub(r'\s+', '', p.upper()) for p in re.findall(r'\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b', cell + ' ' + address_cell, re.I)}
+        if len(postcodes) <= 1:
+            evidence.append({'name': name[:240], 'postcode': next(iter(postcodes), ''), 'address_text': combined[:500], 'source_type': 'operator_table_row'})
+    return evidence[:100]
+
+
+def _extract_place_links(decoded: str, checked_url: str) -> list[dict]:
+    """Keep same-host place links for a bounded, robots-checked follow-up."""
+    host = (urllib.parse.urlsplit(checked_url).hostname or '').lower().removeprefix('www.')
+    links = []
+    for href, label in re.findall(r'<a\b[^>]*href=["\']([^"\']+)["\'][^>]*>(.*?)</a\s*>', decoded, re.I | re.S):
+        label = re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', label))).strip()
+        if not re.search(r'\b(?:cemeter(?:y|ies)|crematori(?:um|a)|burial(?: grounds?)?|bereavement)\b', label, re.I):
+            continue
+        url = urllib.parse.urldefrag(urllib.parse.urljoin(checked_url, html.unescape(href)))[0]
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme == 'https' and (parsed.hostname or '').lower().removeprefix('www.') == host:
+            links.append({'name': label[:240], 'url': url[:1000]})
+    return links[:50]
+
+
+def _extract_same_site_search(decoded: str, checked_url: str):
+    host = (urllib.parse.urlsplit(checked_url).hostname or '').lower().removeprefix('www.')
+    for form in re.findall(r'<form\b[^>]*>.*?</form\s*>', decoded, re.I | re.S)[:30]:
+        opening = form.split('>', 1)[0]
+        method = re.search(r'\bmethod\s*=\s*["\']([^"\']+)', opening, re.I)
+        if method and method.group(1).lower() != 'get':
+            continue
+        action = re.search(r'\baction\s*=\s*["\']([^"\']+)', opening, re.I)
+        if not action:
+            continue
+        target = urllib.parse.urlsplit(urllib.parse.urljoin(checked_url, html.unescape(action.group(1))))
+        if (target.scheme != 'https' or (target.hostname or '').lower().removeprefix('www.') != host
+                or target.username or target.password or target.port not in (None, 443) or target.query):
+            continue
+        for element in re.findall(r'<input\b[^>]*>', form, re.I):
+            typ = re.search(r'\btype\s*=\s*["\']([^"\']+)', element, re.I)
+            name = re.search(r'\bname\s*=\s*["\']([^"\']+)', element, re.I)
+            if typ and name and typ.group(1).lower() == 'search' and re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,30}', name.group(1)):
+                return {'url': urllib.parse.urlunsplit((target.scheme, target.netloc, target.path, '', '')), 'parameter': name.group(1)}
+    return None
+
+
 def verify_candidate(url: str):
     max_redirects = int(getattr(settings, "website_max_redirects", DEFAULT_MAX_REDIRECTS))
     max_redirects = max(0, min(max_redirects, 5))
@@ -342,11 +421,15 @@ def verify_candidate(url: str):
     title = re.sub(r"\s+", " ", title or "")[:500] or None
     extracted = _extract_funeral_provider_data(decoded)
     related_extracted = _extract_related_business_data(decoded, current_url)
+    place_extracted = _extract_place_page_evidence(decoded)
     return {"status": "reachable", "final_url": current_url, "http_status": code,
             "content_type": content_type, "page_title": title, "robots_allowed": True,
             "content_sha256": hashlib.sha256(body).hexdigest(), "extracted_data": extracted,
             "robots_http_status": robots_status, "robots_rules": "not_found" if robots_status in (404, 410) else "checked",
             "related_business_evidence": related_extracted,
+            "place_identity_evidence": place_extracted,
+            "place_links": _extract_place_links(decoded, current_url),
+            "site_search": _extract_same_site_search(decoded, current_url),
             "redirect_count": redirects_followed,
             "detail": ("Technical reachability and structured business identity signals were checked. "
                        "Only extracted identity fields and a content digest are retained; the page body is discarded." if extracted else

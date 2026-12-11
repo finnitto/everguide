@@ -10,7 +10,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, or_, exists, not_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -18,7 +18,7 @@ from app.database import get_db
 from app.identity_review_auth import require_identity_reviewer
 from app.models import (
     AuditEvent, Branch, EvidenceRevalidationAttempt, EvidenceRevalidationRequest,
-    MembershipEvidence, PricingEvidence, Provider, RegulatoryEvidence, SourcePermission,
+    MembershipEvidence, PricingEvidence, PriceReviewArchive, Provider, RegulatoryEvidence, SourcePermission,
 )
 
 router = APIRouter(
@@ -116,6 +116,12 @@ class RegulatoryEvidenceIn(EvidenceCommonIn):
 class EvidenceDecisionIn(BaseModel):
     review_status: Literal["approved", "rejected", "requires_update"]
     review_notes: str | None = Field(default=None, max_length=2000)
+
+
+class PriceReviewArchiveIn(BaseModel):
+    evidence_ids: list[int] = Field(min_length=1, max_length=500)
+    action: Literal['archive', 'unarchive']
+    reason: str = Field(min_length=3, max_length=1000)
 
 
 class BusinessFormUpdateIn(BaseModel):
@@ -251,7 +257,7 @@ def _request_dict(row) -> dict:
     }
 
 
-def _list_records(db: Session, model, provider_id, branch_id, review_status, include_expired, limit, offset):
+def _list_records(db: Session, model, provider_id, branch_id, review_status, include_expired, limit, offset, archive_state=None):
     query = db.query(model)
     if provider_id is not None:
         query = query.filter(model.provider_id == provider_id)
@@ -259,7 +265,11 @@ def _list_records(db: Session, model, provider_id, branch_id, review_status, inc
         query = query.filter(model.branch_id == branch_id)
     if review_status is not None:
         if model is PricingEvidence and review_status == "exceptions":
-            query = query.filter(or_(model.review_status.in_(("pending", "requires_update")),
+            archived = exists().where(PriceReviewArchive.pricing_evidence_id == model.id)
+            if archive_state == 'archived':
+                query = query.filter(archived)
+            else:
+                query = query.filter(not_(archived), or_(model.review_status.in_(("pending", "requires_update")),
                                      and_(model.review_status == "auto_approved",
                                           model.expires_at.is_not(None), model.expires_at < _now())))
         else:
@@ -274,7 +284,15 @@ def _list_records(db: Session, model, provider_id, branch_id, review_status, inc
         query = query.filter(*expiry_conditions)
     total = query.count()
     rows = query.order_by(model.source_retrieved_at.desc(), model.id.desc()).offset(offset).limit(limit).all()
-    return {"count": total, "items": [_record_dict(row) for row in rows]}
+    archives = {a.pricing_evidence_id: a for a in db.query(PriceReviewArchive).filter(
+        PriceReviewArchive.pricing_evidence_id.in_([row.id for row in rows])).all()} if model is PricingEvidence and archive_state == 'archived' else {}
+    items = []
+    for row in rows:
+        item = _record_dict(row)
+        if row.id in archives:
+            a = archives[row.id]; item['archive'] = {'reason': a.reason, 'actor': a.actor, 'created_at': a.created_at}
+        items.append(item)
+    return {"count": total, "items": items}
 
 
 def _create_evidence(db: Session, model, payload: EvidenceCommonIn, reviewer: str, detail: dict):
@@ -398,9 +416,41 @@ def evidence_summary(provider_id: int | None = None, db: Session = Depends(get_d
 @router.get("/pricing")
 def list_pricing(provider_id: int | None = None, branch_id: int | None = None,
                  review_status: str | None = None, include_expired: bool = False,
+                 archive_state: Literal['active', 'archived'] = 'active',
                  limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0),
                  db: Session = Depends(get_db)):
-    return _list_records(db, PricingEvidence, provider_id, branch_id, review_status, include_expired, limit, offset)
+    return _list_records(db, PricingEvidence, provider_id, branch_id, review_status, include_expired, limit, offset, archive_state)
+
+
+@router.post('/pricing/archive')
+def archive_pricing(payload: PriceReviewArchiveIn, reviewer: str = Depends(require_identity_reviewer), db: Session = Depends(get_db)):
+    reason = payload.reason.strip()
+    if len(reason) < 3:
+        raise HTTPException(400, 'Provide a reason of at least three characters.')
+    ids = sorted(set(payload.evidence_ids))
+    if any(value <= 0 for value in ids):
+        raise HTTPException(400, 'Invalid price evidence ID.')
+    rows = db.query(PricingEvidence).filter(PricingEvidence.id.in_(ids)).with_for_update().all()
+    if len(rows) != len(ids):
+        raise HTTPException(404, 'A selected price no longer exists; no changes were made.')
+    current = {a.pricing_evidence_id: a for a in db.query(PriceReviewArchive).filter(PriceReviewArchive.pricing_evidence_id.in_(ids)).all()}
+    if any((row.id in current) != (payload.action == 'unarchive') for row in rows):
+        raise HTTPException(409, 'The selection has changed. Refresh and try again; no changes were made.')
+    if payload.action == 'archive':
+        now = _now()
+        for row in rows:
+            expired_auto = row.review_status == 'auto_approved' and row.expires_at is not None and _as_utc(row.expires_at) < now
+            if row.review_status not in {'pending', 'requires_update'} and not expired_auto:
+                raise HTTPException(409, 'A selected price is no longer awaiting review; no changes were made.')
+    for row in rows:
+        if payload.action == 'archive':
+            db.add(PriceReviewArchive(pricing_evidence_id=row.id, reason=reason, actor=reviewer))
+        else:
+            db.delete(current[row.id])
+        db.add(AuditEvent(entity_type='pricing_evidence', entity_id=row.id, action='price_review_'+payload.action,
+                          actor=reviewer, detail={'reason': reason}))
+    db.commit()
+    return {'count': len(ids), 'message': f'{len(ids)} price(s) {"archived" if payload.action == "archive" else "restored"}.'}
 
 
 @router.post("/pricing", status_code=201)

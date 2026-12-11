@@ -130,6 +130,63 @@ def test_automatic_price_rules_hold_ambiguous_and_unapproved_sources():
     engine.dispose()
 
 
+@pytest.mark.parametrize('section,category,quote', [
+    ('attended_funeral', 'attended_funeral', 'ATTENDED FUNERAL (funeral director’s charges only) | £2,995'),
+    ('attended_funeral', 'attended_funeral', "Attended Funeral (funeral director's charge only) | £2,995"),
+    ('unattended_funeral', 'unattended_cremation', 'Cremation (funeral director’s charges plus the cremation fee) | £2,995'),
+    ('unattended_funeral', 'unattended_burial', 'Burial (funeral director’s charges only) | £2,995'),
+])
+def test_standard_package_qualifiers_auto_approve_only_when_source_row_preserved(section, category, quote):
+    from app.pricing_enrichment import _price_auto_approval_reason
+    engine, factory = _factory(); db = factory()
+    provider, _, _, permission = _seed_approved_candidate(db)
+    page = {'url': 'https://example-funerals.co.uk/prices', 'title': 'Standardised price list', 'text': quote, 'lines': [quote]}
+    price = {'source_page_url': page['url'], 'currency': 'GBP', 'fee_type': 'package', 'price_basis': 'fixed',
+             'amount': Decimal('2995'), 'amount_upper': None, 'standard_price_list_section': section,
+             'service_category': category, 'source_quote': quote}
+    assert _price_auto_approval_reason(price, [page], permission, provider) is None
+    assert _price_auto_approval_reason({**price, 'source_quote': quote.replace('£2,995', 'from £2,995')}, [page], permission, provider)
+    assert _price_auto_approval_reason(price, [{**page, 'lines': ['Different row']}], permission, provider) == 'source_row_not_independently_preserved'
+    db.close(); engine.dispose()
+
+
+def test_automatic_pdf_package_requires_unique_positioned_source_row():
+    from app.pricing_enrichment import _pdf_quote_has_single_positioned_row
+    quote = 'ATTENDED FUNERAL (funeral director’s charges only) | £2,995'
+    page = {'positioned_fragments': [
+        {'x': 10, 'y': 100, 'text': 'ATTENDED FUNERAL'},
+        {'x': 130, 'y': 100, 'text': '(funeral director’s charges only)'},
+        {'x': 500, 'y': 100, 'text': '£2,995'}]}
+    assert _pdf_quote_has_single_positioned_row(page, quote)
+    assert not _pdf_quote_has_single_positioned_row({'positioned_fragments': page['positioned_fragments'] + [{'x': 600, 'y': 100, 'text': '£500'}]}, quote)
+    assert not _pdf_quote_has_single_positioned_row({'positioned_fragments': page['positioned_fragments'] + [{'x': 510, 'y': 100, 'text': '9'}]}, quote)
+    assert not _pdf_quote_has_single_positioned_row({'positioned_fragments': page['positioned_fragments'] + [{'x': 300, 'y': 100, 'text': '*'}]}, quote)
+    assert not _pdf_quote_has_single_positioned_row({'positioned_fragments': [*page['positioned_fragments'][:2], {'x': 500, 'y': 80, 'text': '£2,995'}]}, quote)
+
+
+@pytest.mark.parametrize('name,amount', [('Embalming', '215'), ('Collection and delivery of ashes', '60'), ('Memorial book', '75')])
+def test_additional_service_auto_approval_requires_unambiguous_owned_source(name, amount):
+    from app.pricing_enrichment import _price_auto_approval_reason
+    engine, factory = _factory(); db = factory(); provider, _, _, permission = _seed_approved_candidate(db)
+    quote = f'{name} | £{amount}'
+    page = {'url': 'https://example-funerals.co.uk/list.pdf', 'source_format': 'pdf', 'source_page_number': 1,
+            'title': 'Standardised price list', 'text': quote, 'lines': [quote]}
+    price = {'source_page_url': page['url'], 'source_page_number': 1, 'currency': 'GBP', 'fee_type': 'item',
+             'price_basis': 'fixed', 'amount': Decimal(amount), 'amount_upper': None, 'service_name': name,
+             'standard_price_list_section': 'additional_products', 'service_category': 'additional_product_service',
+             'option_group_name': 'Additional funeral director products and services', 'source_quote': quote}
+    assert _price_auto_approval_reason(price, [page], permission, provider, all_prices=[price]) is None
+    assert _price_auto_approval_reason(price, [page], permission, provider, all_prices=[price, {**price, 'amount': Decimal('999')}]) == 'conflicting_service_amounts'
+    assert _price_auto_approval_reason({**price, 'service_name': name+'*', 'source_quote': name+'* | £'+amount}, [page], permission, provider) == 'additional_service_conditions_or_unclear'
+    assert _price_auto_approval_reason({**price, 'service_name': 'Out of working hours transfer', 'source_quote': 'Out of working hours transfer | £'+amount}, [page], permission, provider) == 'additional_service_conditions_or_unclear'
+    assert _price_auto_approval_reason({**price, 'service_name': 'Vehicle for disabled clients', 'source_quote': 'Vehicle for disabled clients | £'+amount}, [page], permission, provider) == 'additional_service_conditions_or_unclear'
+    assert _price_auto_approval_reason({**price, 'price_basis': 'from'}, [page], permission, provider) == 'variable_or_zero_price'
+    assert _price_auto_approval_reason(price, [{**page, 'lines': ['Different row']}], permission, provider) == 'source_row_not_independently_preserved'
+    permission.permission_status = 'blocked'
+    assert _price_auto_approval_reason(price, [page], permission, provider) == 'source_permission_or_domain'
+    db.close(); engine.dispose()
+
+
 def test_price_page_parser_captures_price_link_anchor_text():
     parser = _VisiblePageParser()
     parser.feed('<html><title>Example</title><a href="/services">Our services</a><a href="/fees">Our price list</a></html>')
@@ -865,6 +922,28 @@ def _seed_approved_candidate(db, *, with_permission=True):
     return provider, branch, candidate, permission
 
 
+def test_cemetery_enrichment_rejects_unrelated_council_price_and_requests_review(monkeypatch):
+    from app import pricing_enrichment
+    engine, factory = _factory()
+    monkeypatch.setattr(pricing_enrichment, 'SessionLocal', factory)
+    monkeypatch.setattr(pricing_enrichment.settings, 'price_enrichment_enabled', True)
+    monkeypatch.setattr(pricing_enrichment, 'verify_candidate', lambda url: {
+        'status': 'reachable', 'final_url': url, 'robots_allowed': True, 'extracted_data': None})
+    page = {'url': 'https://example-funerals.co.uk/support', 'title': 'Cost of living support',
+            'text': 'Warm Home Discount: £150', 'sha256': 'b' * 64}
+    monkeypatch.setattr(pricing_enrichment, '_fetch_price_pages', lambda url, limit, **kwargs: [page])
+    with factory() as db:
+        provider, _, candidate, _ = _seed_approved_candidate(db)
+        provider.provider_type = 'cemetery'; candidate.candidate_name = 'Watling Street Cemetery'; candidate.postcode = 'DA2 6AA'
+        candidate_id = candidate.id; db.commit()
+    result = pricing_enrichment.enrich_overture_candidate_prices.run(candidate_id)
+    with factory() as db:
+        assert result['status'] == 'review_required'
+        assert db.query(PricingEvidence).count() == 0
+        assert db.get(OvertureCandidate, candidate_id).first_party_evidence['pricing_enrichment']['unmatched_prices_skipped'] == 1
+    engine.dispose()
+
+
 def test_enrichment_persists_rule_prices_as_pending_unverified_and_publicly_disclosed(monkeypatch):
     from app import pricing_enrichment
 
@@ -1273,4 +1352,62 @@ def test_old_ambiguous_html_is_held_but_clear_and_reviewed_prices_remain():
     db.add_all([price("Prose", "Procession from home £1,000", "from"),price("Clear", "Funeral from £1,000", "from"),price("Combined", "Funeral £1,000 or cremation £500"),price("Reviewed", "Funeral £1,000 or cremation £500",status="approved")]);db.commit()
     assert {row["service_name"] for row in _public_price_rows(db,provider,branch)}=={"Clear","Reviewed"}
     assert db.query(PricingEvidence).count()==4
+    db.close();engine.dispose()
+
+
+def test_unrelated_unreviewed_prose_is_not_public_but_remains_reviewable():
+    from app.routers.providers import _public_price_rows
+    engine, factory = _factory(); db = factory(); provider, branch, _, permission = _seed_approved_candidate(db)
+    def row(name, quote, category='funeral', status='pending'):
+        return PricingEvidence(provider_id=provider.id, branch_id=branch.id, service_category=category, service_name=name,
+            fee_type='package', amount=Decimal('1000'), price_basis='fixed', currency='GBP', includes=[], excludes=[], applicability={},
+            source_name='Example', source_url='https://example.org/prices', source_rights_basis='First party',
+            source_permission_id=permission.id, evidence_sha256='a'*64, evidence_excerpt=quote,
+            evidence_payload={'provenance': {'extraction_method': 'deterministic_rules', 'source_format': 'html', 'parser_version': 'deterministic-price-parser-v6'}}, review_status=status)
+    db.add_all([row('Charity fundraising', 'Charity fundraising reached £1,000', 'other'),
+                row('Excludes third party fees', '£1,000 Excludes third party fees'),
+                row('Attended funeral', 'Attended funeral £1,000'),
+                row('Reviewed item', 'Charity £1,000', status='approved')]); db.commit()
+    assert {r['service_name'] for r in _public_price_rows(db, provider, branch)} == {'Attended funeral', 'Reviewed item'}
+    assert db.query(PricingEvidence).count() == 4
+    db.close(); engine.dispose()
+
+
+def test_bulk_price_archive_is_reversible_audited_and_does_not_change_publication():
+    from app.models import AuditEvent
+    from app.routers.evidence import PriceReviewArchiveIn, archive_pricing, list_pricing
+    from app.routers.providers import _public_price_rows
+    engine, factory = _factory(); db = factory(); provider, branch, _, permission = _seed_approved_candidate(db)
+    def make(name):
+        return PricingEvidence(provider_id=provider.id, branch_id=branch.id, service_category='funeral', service_name=name,
+            fee_type='package', amount=Decimal('1000'), price_basis='fixed', currency='GBP', includes=[], excludes=[], applicability={},
+            source_name='Example', source_url='https://example-funerals.co.uk/prices', source_rights_basis='First party',
+            source_permission_id=permission.id, evidence_sha256='a'*64, evidence_excerpt=f'{name} £1,000',
+            evidence_payload={'provenance': {'extraction_method':'deterministic_rules','source_format':'html','parser_version':'deterministic-price-parser-v6'}}, review_status='pending')
+    rows=[make('Simple service'),make('Another service')]; db.add_all(rows); db.commit(); ids=[r.id for r in rows]
+    before=[r['id'] for r in _public_price_rows(db,provider,branch)]
+    archive_pricing(PriceReviewArchiveIn(evidence_ids=ids,action='archive',reason='Reviewed together'),reviewer='reviewer',db=db)
+    assert list_pricing(review_status='exceptions',limit=100,offset=0,db=db)['count']==0
+    archived=list_pricing(review_status='exceptions',archive_state='archived',limit=100,offset=0,db=db)
+    assert archived['count']==2 and all(r['archive']['reason']=='Reviewed together' for r in archived['items'])
+    assert [r['id'] for r in _public_price_rows(db,provider,branch)]==before
+    archive_pricing(PriceReviewArchiveIn(evidence_ids=ids,action='unarchive',reason='Review again'),reviewer='reviewer',db=db)
+    assert list_pricing(review_status='exceptions',limit=100,offset=0,db=db)['count']==2
+    assert db.query(AuditEvent).filter(AuditEvent.action.in_(['price_review_archive','price_review_unarchive'])).count()==4
+    db.close();engine.dispose()
+
+
+def test_bulk_price_archive_rejects_stale_selection_atomically():
+    from fastapi import HTTPException
+    from app.models import PriceReviewArchive
+    from app.routers.evidence import PriceReviewArchiveIn, archive_pricing
+    engine, factory = _factory(); db = factory(); provider, branch, _, permission = _seed_approved_candidate(db)
+    row=PricingEvidence(provider_id=provider.id, branch_id=branch.id, service_category='funeral', service_name='Service',
+        fee_type='package', amount=Decimal('1000'), price_basis='fixed', currency='GBP', includes=[], excludes=[], applicability={},
+        source_name='Example', source_url='https://example-funerals.co.uk/prices', source_rights_basis='First party',
+        source_permission_id=permission.id, evidence_sha256='a'*64, evidence_payload={}, review_status='pending')
+    db.add(row);db.commit()
+    with pytest.raises(HTTPException):
+        archive_pricing(PriceReviewArchiveIn(evidence_ids=[row.id,9999],action='archive',reason='Reviewed'),reviewer='reviewer',db=db)
+    assert db.query(PriceReviewArchive).count()==0
     db.close();engine.dispose()

@@ -529,11 +529,24 @@ def _uses_related_classification(candidate):
     return bool(source_run and ((source_run.outcomes or {}).get("_meta") or {}).get("ingestion_method") == "thurrock_related_pilot")
 
 
-def _existing_provider_match(db, row, candidate=None):
+def _existing_provider_match(db, row, candidate=None, *, verified_website=False, verified_location=False):
     """Return (conflict, safe_parent_provider) without merging or overwriting."""
     name_key = normalise_identity_name(row.get("name"))
     postcode_key = normalise_postcode(row.get("postcode"))
     phone_key = normalise_phone(row.get("phone"))
+    if name_key and postcode_key:
+        # Registration and Overture may classify the same business under
+        # different categories. A same-name, same-postcode branch is a review
+        # conflict regardless of provider type; never merge it automatically.
+        possible_branches = (db.query(Branch)
+            .filter(func.replace(func.upper(Branch.postcode), " ", "") == postcode_key)
+            .all())
+        for branch in possible_branches:
+            if candidate is not None and branch.id == candidate.branch_id:
+                continue
+            if name_key in {normalise_identity_name(branch.branch_name),
+                            normalise_identity_name(branch.provider.trading_name)}:
+                return True, None
     website = _https_website(row.get("website")) or ""
     domain = (urllib.parse.urlsplit(website).hostname or "").lower().removeprefix("www.")
     service_class = classify_service(
@@ -564,12 +577,25 @@ def _existing_provider_match(db, row, candidate=None):
             return "".join(token for token in tokens if token not in generic_tokens)
 
         same_name = bool(name_key and provider_name_key == name_key)
-        same_brand = bool(
-            name_key and provider_name_key
-            and provider_identity_key(row.get("name")) == provider_identity_key(provider.trading_name)
-        )
+        candidate_brand = provider_identity_key(row.get("name"))
+        provider_brand = provider_identity_key(provider.trading_name)
+        same_brand = bool(candidate_brand and provider_brand and candidate_brand == provider_brand)
         same_domain = bool(domain and pdomain and (domain == pdomain or domain.endswith("." + pdomain) or pdomain.endswith("." + domain)))
         if same_domain and (same_name or same_brand):
+            if settings.new_listing_workflow_enabled and (candidate is None or candidate.provider_id != provider.id):
+                # A known brand can have different branches. Hold same or
+                # unknown locations; a distinct postcode may become a new,
+                # separate provider record without changing the existing one.
+                # Continue checking all matching providers for a same-location
+                # conflict before allowing creation.
+                if (not postcode_key or not provider.branches or
+                        any(not normalise_postcode(branch.postcode) or normalise_postcode(branch.postcode) == postcode_key
+                            for branch in provider.branches)):
+                    return True, None
+                path_key = re.sub(r"[^A-Z0-9]", "", urllib.parse.unquote(urllib.parse.urlsplit(website).path).upper())
+                if not verified_website or (postcode_key not in path_key and not verified_location):
+                    return True, None
+                continue
             # Same provider identity and official domain: a distinct verified
             # postcode can be added as a new branch. Existing branch locations
             # are never overwritten or merged.
@@ -593,14 +619,17 @@ def _existing_provider_match(db, row, candidate=None):
     return False, None
 
 
-def _ensure_overture_draft_branch(db, candidate, row, website_url):
+def _ensure_overture_draft_branch(db, candidate, row, website_url, *, verified_website=False, verified_location=False):
     """Create a private draft record to hold Overture-linked enrichment evidence."""
     if candidate.provider_id and candidate.branch_id:
         provider = db.get(Provider, candidate.provider_id)
         branch = db.get(Branch, candidate.branch_id)
         if provider and branch and provider.provider_type in set(OVERTURE_IMPORT_SERVICE_TYPES.values()):
             return provider, branch, None
-    conflict, provider = _existing_provider_match(db, row, candidate=candidate)
+    prior_evidence = dict(candidate.first_party_evidence or {})
+    verified_website = verified_website or (prior_evidence.get("verification_status") == "reachable" and prior_evidence.get("robots_allowed") is True)
+    verified_location = verified_location or prior_evidence.get("identity_evidence_status") == "matched"
+    conflict, provider = _existing_provider_match(db, row, candidate=candidate, verified_website=verified_website, verified_location=verified_location)
     if conflict:
         return None, None, "existing_provider_or_branch_conflict"
     address = str(row.get("address_line_1") or "").strip()
@@ -693,6 +722,37 @@ def _overture_coordinate_distance_metres(first, second):
     return 2 * 6371008.8 * math.asin(min(1.0, math.sqrt(value)))
 
 
+def _nearby_same_named_place_collision(db, candidate):
+    """Flag likely duplicate burial places even when source postcodes differ.
+
+    This is a review signal only: no records, provenance or existing listings
+    are merged or changed. Distinctive names and nearby points are both needed.
+    """
+    service_class = _overture_candidate_service_class(candidate)
+    if service_class not in {'cemetery', 'crematorium'}:
+        return False
+    from app.place_identity_discovery import _place_name_key
+    name_key = _place_name_key(candidate.candidate_name)
+    tokens = re.findall(r'[a-z0-9]+', str(candidate.candidate_name or '').lower())
+    meaningful = [t for t in tokens if t not in {'cemetery', 'cemetary', 'cemerty', 'crematorium', 'burial', 'ground', 'the'} and len(t) >= 4]
+    coordinate = _overture_coordinate(candidate.raw_data or {})
+    if not meaningful or not coordinate or name_key in {'cemetery', 'crematorium'}:
+        return False
+    peers = db.query(OvertureCandidate).filter(
+        OvertureCandidate.id != candidate.id,
+        OvertureCandidate.candidate_name.ilike('%' + meaningful[0] + '%'),
+    ).all()
+    for peer in peers:
+        if (peer.assessment or {}).get('duplicate_review', {}).get('canonical_candidate_id') == candidate.id:
+            continue
+        if _overture_candidate_service_class(peer) != service_class or _place_name_key(peer.candidate_name) != name_key:
+            continue
+        distance = _overture_coordinate_distance_metres(coordinate, _overture_coordinate(peer.raw_data or {}))
+        if distance is not None and distance <= 300:
+            return True
+    return False
+
+
 def _overture_identity_collision_flags(db, candidate):
     """Return (same-location duplicate, material coordinate conflict).
 
@@ -705,8 +765,11 @@ def _overture_identity_collision_flags(db, candidate):
     """
     name_key = normalise_identity_name(candidate.candidate_name)
     postcode_key = normalise_postcode(candidate.postcode)
-    if not name_key or not postcode_key:
+    if not name_key:
         return False, False
+    nearby_place_collision = _nearby_same_named_place_collision(db, candidate)
+    if not postcode_key:
+        return nearby_place_collision, False
     candidate_service_class = _overture_candidate_service_class(candidate)
     if candidate_service_class not in OVERTURE_IMPORT_SERVICE_TYPES:
         return False, False
@@ -728,9 +791,11 @@ def _overture_identity_collision_flags(db, candidate):
         peer_postcode_key == postcode_key,
     ).all()
 
-    duplicate_conflict = False
+    duplicate_conflict = nearby_place_collision
     location_conflict = False
     for peer in peers:
+        if (peer.assessment or {}).get('duplicate_review', {}).get('canonical_candidate_id') == candidate.id:
+            continue
         if normalise_identity_name(peer.candidate_name) != name_key:
             continue
         if _overture_candidate_service_class(peer) != candidate_service_class:
@@ -807,6 +872,10 @@ def _verify_overture_supplied_sites(raw):
         except Exception as exc:
             result = {"status": "check_blocked_or_failed", "detail": str(exc)[:500], "robots_allowed": None, "final_url": url}
         extracted = (result or {}).get("extracted_data")
+        if not _candidate_evidence_matches(raw, extracted):
+            extracted = next((item for item in (result or {}).get("place_identity_evidence", [])
+                              if normalise_identity_name(raw.get("name")) == normalise_identity_name(item.get("name"))
+                              and _candidate_evidence_matches(raw, item)), extracted)
         matches = _candidate_evidence_matches(raw, extracted)
         attempt = {
             "url": url,
@@ -824,6 +893,13 @@ def _verify_overture_supplied_sites(raw):
             return (result.get("final_url") or url), result, extracted, True, attempts
         if fallback is None and (result or {}).get("status") == "reachable":
             fallback = (result.get("final_url") or url, result, extracted)
+        if (result or {}).get("status") == "reachable" and (result or {}).get("robots_allowed") is True:
+            for link in (result or {}).get("place_links", []):
+                target = link.get("url")
+                if (target and target not in first_party_urls
+                        and normalise_identity_name(raw.get("name")) == normalise_identity_name(link.get("name"))
+                        and len(first_party_urls) < len(urls) + 3):
+                    first_party_urls.append(target)
     if fallback:
         url, result, extracted = fallback
         result["overture_url_attempts"] = attempts
@@ -831,6 +907,18 @@ def _verify_overture_supplied_sites(raw):
     if urls:
         return urls[0], {"status": "website_not_verified", "final_url": urls[0], "robots_allowed": None}, None, False, attempts
     return None, {"status": "website_missing", "final_url": None, "robots_allowed": None}, None, False, attempts
+
+
+def _preserved_candidate_evidence(previous):
+    """Keep independent and administrative evidence across website reassessment.
+
+    Website reachability and identity fields are always recalculated. Independent
+    council evidence and pricing history must not disappear during a retry.
+    """
+    return {key: previous[key] for key in (
+        "independent_place_identity", "pricing_enrichment", "enrichment_approval",
+        "evidence_backed_corrections",
+    ) if key in previous}
 
 
 def _normalised_assessment_row(raw):
@@ -989,7 +1077,7 @@ def import_overture_records(self, run_id: int, records: list[dict], source_relea
     else:
         run.records_received = max(run.records_received or 0, len(records))
     db.commit()
-    imported = updated = 0
+    imported = updated = skipped_existing = 0
     try:
         for raw in records:
             gers_id = str(raw.get("gers_id") or raw.get("id") or "").strip()
@@ -1000,10 +1088,18 @@ def import_overture_records(self, run_id: int, records: list[dict], source_relea
                 row = _normalised_assessment_row(raw)
                 kind = classify_service(name=row.get("name"), basic_category=row.get("basic_category"),
                     taxonomy_primary=row.get("taxonomy_primary"), website="", description=row.get("description", ""), include_related=True)
-                if kind in set(OVERTURE_IMPORT_SERVICE_TYPES) - OVERTURE_CORE_SERVICE_CLASSES:
+                # Explicitly out-of-scope services never enter the candidate
+                # database. Ambiguous category conflicts remain reviewable.
+                if kind not in OVERTURE_CORE_SERVICE_CLASSES | {"uncertain", "service_category_conflict"}:
                     continue
             incoming_release = str(source_release or raw.get("version") or "")[:80] or None
             candidate = db.query(OvertureCandidate).filter(OvertureCandidate.gers_id == gers_id).first()
+            # A release scan is insert-only: never rewrite an existing candidate,
+            # including held or previously published records. Redelivered batches
+            # can safely skip their own already-inserted IDs as well.
+            if ingestion_method == "scheduled_parquet" and candidate is not None:
+                skipped_existing += 1
+                continue
             if candidate is None:
                 candidate = OvertureCandidate(gers_id=gers_id, candidate_name=name[:240], postcode=str(raw.get("postcode") or "")[:12])
                 db.add(candidate)
@@ -1053,6 +1149,10 @@ def import_overture_records(self, run_id: int, records: list[dict], source_relea
             db.commit()
         run.records_imported = (run.records_imported or 0) + imported
         run.records_updated = (run.records_updated or 0) + updated
+        if ingestion_method == "scheduled_parquet":
+            metadata = dict((run.outcomes or {}).get("_meta") or {})
+            metadata["skipped_existing"] = int(metadata.get("skipped_existing") or 0) + skipped_existing
+            run.outcomes = {**(run.outcomes or {}), "_meta": metadata}
         run.status = "imported" if finalize else "running"
         if finalize:
             run.completed_at = _now()
@@ -1062,7 +1162,7 @@ def import_overture_records(self, run_id: int, records: list[dict], source_relea
         db.commit()
         if finalize and settings.overture_auto_process:
             process_overture_candidates.delay(run.id, 20)
-        return {"status": run.status, "run_id": run.id, "imported": imported, "updated": updated}
+        return {"status": run.status, "run_id": run.id, "imported": imported, "updated": updated, "skipped_existing": skipped_existing}
     except Exception as exc:
         db.rollback()
         run = db.get(OvertureImportRun, run_id)
@@ -1086,6 +1186,7 @@ def process_overture_candidates(self, run_id: int | None = None, limit: int = 20
         return {"status": "cancelled", "run_id": run_id}
     run_metadata = dict(((run.outcomes or {}).get("_meta") or {})) if run else {}
     enrichment_retry_run = run_metadata.get("run_type") == "enrichment_retry"
+    track_run_prices = run_metadata.get("run_type") in {"enrichment_retry", "new_listing_scan", "new_listing_pilot"}
     retry_candidate_ids = [int(value) for value in (run_metadata.get("candidate_ids") or [])] if enrichment_retry_run else []
     counts = Counter()
     checked = 0
@@ -1095,10 +1196,21 @@ def process_overture_candidates(self, run_id: int | None = None, limit: int = 20
         # claim this batch so concurrent Celery workers cannot publish the same
         # candidate twice.
         stale_before = _now() - timedelta(minutes=45)
-        db.query(OvertureCandidate).filter(
+        stale_claims = db.query(OvertureCandidate).filter(
             OvertureCandidate.status == "processing",
             OvertureCandidate.updated_at < stale_before,
-        ).update({"status": OvertureCandidate.outcome, "updated_at": _now()}, synchronize_session=False)
+        )
+        if settings.new_listing_workflow_enabled:
+            if enrichment_retry_run:
+                stale_claims = stale_claims.filter(OvertureCandidate.id.in_(retry_candidate_ids))
+            elif run_id:
+                stale_claims = stale_claims.filter(OvertureCandidate.last_import_run_id == run_id)
+            elif candidate_id:
+                stale_claims = stale_claims.filter(OvertureCandidate.id == candidate_id)
+            else:
+                # Unscoped background processing must not touch old records.
+                return {"status": "unscoped_processing_disabled", "run_id": run_id}
+        stale_claims.update({"status": OvertureCandidate.outcome, "updated_at": _now()}, synchronize_session=False)
         db.commit()
         if run:
             run = (db.query(OvertureImportRun)
@@ -1107,6 +1219,9 @@ def process_overture_candidates(self, run_id: int | None = None, limit: int = 20
                 .populate_existing()
                 .one())
             run_metadata = dict(((run.outcomes or {}).get("_meta") or {}))
+            if run_metadata.get("run_type") in {"new_listing_scan", "new_listing_pilot"}:
+                run_metadata["phase"] = "assessing_candidates"
+                run.outcomes = {**(run.outcomes or {}), "_meta": run_metadata}
             run.status = "processing"
             run.started_at = run.started_at or _now()
             if enrichment_retry_run or "processing_batches_queued" in run_metadata:
@@ -1211,6 +1326,7 @@ def process_overture_candidates(self, run_id: int | None = None, limit: int = 20
                 if verified_first_party:
                     row["website"] = verified_url
                 evidence = {
+                    **_preserved_candidate_evidence(previous_evidence),
                     "source_type": "first_party_website" if verified_first_party else None,
                     "discovery_url": discovery_url,
                     "discovery_url_class": "third_party_lead" if discovery_url and _is_non_first_party_url(discovery_url) else "overture_website",
@@ -1245,7 +1361,7 @@ def process_overture_candidates(self, run_id: int | None = None, limit: int = 20
                     str(raw.get("possible_duplicate", "")).lower() in {"true", "1", "yes"}
                     or duplicate_conflict
                 )
-                existing_conflict, parent_provider = _existing_provider_match(db, row, candidate=candidate)
+                existing_conflict, parent_provider = _existing_provider_match(db, row, candidate=candidate, verified_website=verified_first_party, verified_location=site_identity_matches)
                 assessment = assess_overture_candidate(
                     row, first_party_evidence=evidence, point_in_thurrock=point if geography_scope != "england" else None,
                     point_in_england=point if geography_scope == "england" else None,
@@ -1297,7 +1413,7 @@ def process_overture_candidates(self, run_id: int | None = None, limit: int = 20
                 if outcome == "auto_approved_eligible":
                     # Re-check conflicts immediately before the write. Provider,
                     # branch, source observations and audit events commit atomically.
-                    conflict_now, parent_provider = _existing_provider_match(db, row, candidate=candidate)
+                    conflict_now, parent_provider = _existing_provider_match(db, row, candidate=candidate, verified_website=verified_first_party, verified_location=site_identity_matches)
                     if conflict_now:
                         outcome = "exception_review"
                         assessment["outcome"] = outcome
@@ -1373,7 +1489,7 @@ def process_overture_candidates(self, run_id: int | None = None, limit: int = 20
             if (outcome == "awaiting_enrichment" and evidence.get("website_url")
                     and evidence.get("robots_allowed") is True and (not boundary_error or manually_approved)):
                 provider, branch, draft_error = _ensure_overture_draft_branch(
-                    db, candidate, row, evidence["website_url"],
+                    db, candidate, row, evidence["website_url"], verified_website=verified_first_party, verified_location=site_identity_matches,
                 )
                 if draft_error:
                     outcome = "exception_review"
@@ -1431,7 +1547,7 @@ def process_overture_candidates(self, run_id: int | None = None, limit: int = 20
                     requested_by=(manual_enrichment_approval.get("approved_by") if manually_approved else "system"),
                     run_id=run.id if run else None,
                 )
-                if pricing_queued and enrichment_retry_run:
+                if pricing_queued and track_run_prices:
                     run = (db.query(OvertureImportRun)
                         .filter(OvertureImportRun.id == run.id)
                         .with_for_update()
@@ -1464,7 +1580,7 @@ def process_overture_candidates(self, run_id: int | None = None, limit: int = 20
                 .one())
             run_metadata = dict(((run.outcomes or {}).get("_meta") or {}))
             processed_total = (run.records_processed or 0) + checked
-            if enrichment_retry_run:
+            if track_run_prices:
                 latest_metadata = dict(((run.outcomes or {}).get("_meta") or {}))
                 run_metadata["pricing_enrichment_queued"] = max(
                     int(run_metadata.get("pricing_enrichment_queued") or 0),
@@ -1504,12 +1620,16 @@ def process_overture_candidates(self, run_id: int | None = None, limit: int = 20
             if unclaimed or in_progress or pending_batches:
                 run.status = "processing"
                 run.completed_at = None
-            elif enrichment_retry_run and int(run_metadata.get("pricing_enrichment_queued") or 0) > int(run_metadata.get("pricing_enrichment_terminal") or 0):
+            elif track_run_prices and int(run_metadata.get("pricing_enrichment_queued") or 0) > int(run_metadata.get("pricing_enrichment_terminal") or 0):
                 run.status = "price_enrichment"
+                run_metadata["phase"] = "checking_prices"
                 run.completed_at = None
             else:
                 run.status = "completed"
+                if run_metadata.get("run_type") in {"new_listing_scan", "new_listing_pilot"}:
+                    run_metadata["phase"] = "complete"
                 run.completed_at = _now()
+            run.outcomes = {**(run.outcomes or {}), "_meta": run_metadata}
             db.add(AuditEvent(entity_type="overture_import_run", entity_id=run.id,
                 action="processing_batch_completed", detail={"records_processed_this_batch": checked,
                 "records_processed_total": run.records_processed, "unclaimed": unclaimed,

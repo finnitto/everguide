@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, HttpUrl
 from sqlalchemy import case, or_, func, and_, not_, exists
 from sqlalchemy.orm import Session, joinedload
 from app.database import get_db
+from app.config import settings
 from app.identity_review_auth import require_identity_reviewer
 from app.models import Provider, Branch, SourceObservation, AuditEvent, OvertureCandidate, PricingEvidence, SourcePermission, BusinessListingAccess
 from app.pricing_enrichment import (
@@ -311,6 +312,15 @@ def _public_price_rows(db: Session, provider: Provider, branch: Branch) -> list[
         payload = dict(row.evidence_payload or {})
         provenance = payload.get("provenance") if isinstance(payload.get("provenance"), dict) else {}
         extraction_method = provenance.get("extraction_method", "manual")
+        if row.review_status == 'pending' and extraction_method == 'deterministic_rules':
+            # Generic prose or bare exclusions are not a usable price for a
+            # specific funeral service, even if a page contains a GBP amount.
+            name = (row.service_name or '').strip()
+            quote = row.evidence_excerpt or ''
+            if (row.service_category == 'other'
+                    or re.match(r'^(?:from\s+)?(?:excludes?|includes?)\b', name, re.I)
+                    or re.search(r'\b(?:charity|fundrais(?:ing|er)|donation|warm home discount)\b|\baverage\b.{0,70}\bcost\b', quote, re.I)):
+                continue
         # Zero can be a genuine free item, but old extracts also contain
         # malformed values. Require review before presenting it as free.
         if row.review_status == "pending" and extraction_method == "deterministic_rules" and row.amount == 0:
@@ -514,7 +524,20 @@ def _human_service_filter():
     name = func.lower(Branch.branch_name)
     animal = or_(*(name.like(pattern) for pattern in ("% pet %", "pet %", "% pets %", "pets %", "% animal %", "animal %")))
     disposition = or_(*(name.like(f"%{word}%") for word in ("cremat", "funeral", "burial", "cemeter")))
-    return not_(and_(animal, disposition))
+    generic_name = func.lower(func.trim(Branch.branch_name)).in_(
+        ("cemetery", "graveyard", "crematorium", "burial ground", "funeral directors", "funeral director")
+    )
+    filters = [not_(and_(animal, disposition)), not_(generic_name)]
+    if settings.new_listing_workflow_enabled:
+        corroborated = exists().where(OvertureCandidate.branch_id == Branch.id,
+            or_(OvertureCandidate.first_party_evidence["identity_evidence_status"].as_string() == "matched",
+                OvertureCandidate.first_party_evidence["independent_place_identity"]["status"].as_string() == "matched"))
+        registered = exists().where(SourceObservation.branch_id == Branch.id,
+            SourceObservation.source_type == "business_registration", SourceObservation.review_status == "accepted")
+        claimed = exists().where(BusinessListingAccess.branch_id == Branch.id)
+        filters.append(or_(~Provider.provider_type.in_(("cemetery", "crematorium", "woodland_burial")),
+                           corroborated, registered, claimed))
+    return and_(*filters)
 
 
 def _combined_cemetery_crematorium():
@@ -538,7 +561,7 @@ def _service_source_policy():
     registered = exists().where(SourceObservation.branch_id == Branch.id,
         SourceObservation.source_type == "business_registration", SourceObservation.review_status == "accepted")
     claimed = exists().where(BusinessListingAccess.branch_id == Branch.id)
-    return or_(Provider.provider_type.in_(("funeral_director", "direct_cremation", "cemetery", "crematorium", "woodland_burial")),
+    return or_(Provider.provider_type.in_(("funeral_director", "direct_cremation", "repatriation", "cemetery", "crematorium", "woodland_burial")),
                registered, claimed)
 
 

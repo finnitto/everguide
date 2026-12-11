@@ -438,6 +438,26 @@ class OvertureCandidate(Base):
 
 
 
+class CandidateReviewArchive(Base):
+    __tablename__ = 'candidate_review_archives'
+    __table_args__ = (UniqueConstraint('candidate_id', 'queue', name='uq_candidate_review_archive_queue'),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    candidate_id: Mapped[int] = mapped_column(ForeignKey('overture_candidates.id', ondelete='CASCADE'), nullable=False, index=True)
+    queue: Mapped[str] = mapped_column(String(24), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    actor: Mapped[str] = mapped_column(String(120), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+
+
+class PriceReviewArchive(Base):
+    __tablename__ = 'price_review_archives'
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    pricing_evidence_id: Mapped[int] = mapped_column(ForeignKey('pricing_evidence.id', ondelete='CASCADE'), nullable=False, unique=True, index=True)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    actor: Mapped[str] = mapped_column(String(120), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, nullable=False)
+
+
 class PricingEvidence(Base):
     """A source-backed price line. Approval accepts this evidence only; it never publishes a provider."""
     __tablename__ = "pricing_evidence"

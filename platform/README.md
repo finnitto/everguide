@@ -1,6 +1,9 @@
 # Waylanta platform — current documentation
 
-The maintained application is in this `platform/` directory. **Current baseline (3 December 2026):** [development handover](docs/DEVELOPMENT-HANDOVER.md), [technical and product requirements with milestones](docs/TECHNICAL-REQUIREMENTS.md), [workflow diagrams](docs/WORKFLOWS.md), and [consolidated release notes](docs/RELEASE-NOTES-CONSOLIDATED.md). The portal is branded Waylanta; some repository, API, package and database identifiers still use Everguide.
+> **Current working-tree note — 11 December 2026:** This document contains historical snapshots. For the current implementation, source policy, local pilot results, outstanding work and milestones use the [technical requirements](docs/TECHNICAL-REQUIREMENTS.md) and [product requirements](docs/PRODUCT-REQUIREMENTS.md). Historical job counts, links, dates and configuration below are not current runtime guarantees.
+
+
+The maintained application is in this `platform/` directory. **Project documentation:** [development handover](docs/DEVELOPMENT-HANDOVER.md), [technical and product requirements with milestones](docs/TECHNICAL-REQUIREMENTS.md), [workflow diagrams](docs/WORKFLOWS.md), and [consolidated release notes](CHANGELOG.md). The portal is branded Waylanta; some repository, API, package and database identifiers still use Everguide.
 
 Overture is the automated funeral-director import source; verified business registration is a separate listing source. Runtime switches must be checked in the target environment. The sections below preserve the older v2.8.0 README and should be treated as historical where they differ from the current documentation.
 
@@ -225,7 +228,7 @@ See [docs/OVERTURE-AUTOMATIC-APPROVAL.md](docs/OVERTURE-AUTOMATIC-APPROVAL.md) f
 
 Website/Companies House and Overture approval adapters now call the same versioned common evidence policy for access/robots permission, complete branch address, valid UK postcode, telephone, approval enablement and the configured confidence threshold. Each adapter retains its source-specific checks and reason codes. The configured 0.94 threshold is not a claim of 94% measured accuracy.
 
-The provider/Companies House path now requires explicit official England-boundary confirmation (`point_in_england=True`). Its current task callers do not yet supply that boundary result, so that route deliberately fails closed rather than publishing without the required geography evidence. The Overture path retains its existing ONS England boundary gate. Automatic approval remains disabled by default and Overture scheduled tasks remain disabled by default. See `RELEASE-NOTES-2.7.7.md` for validation and remaining integration work.
+The provider/Companies House path now requires explicit official England-boundary confirmation (`point_in_england=True`). Its current task callers do not yet supply that boundary result, so that route deliberately fails closed rather than publishing without the required geography evidence. The Overture path retains its existing ONS England boundary gate. Automatic approval remains disabled by default and Overture scheduled tasks remain disabled by default. See `CHANGELOG.md` for validation and remaining integration work.
 
 
 ## Identity-review API credentials

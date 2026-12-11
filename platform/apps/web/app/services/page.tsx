@@ -16,9 +16,11 @@ const importedServiceNotes: Record<string,string> = {
   crematorium: "We may not list every crematorium in your area.",
   woodland_burial: "We may not list every natural burial ground in your area.",
   direct_cremation: "We may not list every direct cremation provider in your area.",
+  repatriation: "We may not list every repatriation specialist in your area.",
 };
 const coreServices = [
   {id:"funeral_director",label:"Funeral directors"}, {id:"direct_cremation",label:"Direct cremation"},
+  {id:"repatriation",label:"Repatriation specialists"},
   {id:"cemetery",label:"Cemeteries"}, {id:"crematorium",label:"Crematoria"},
   {id:"woodland_burial",label:"Natural burial grounds"},
 ];
@@ -28,7 +30,7 @@ type Result = MapPlace & {prices?:ServicePrice[];provider_name:string;address_li
 
 export default function ServicesPage() {
   const [categories,setCategories]=useState<Category[]>([]); const [category,setCategory]=useState("cemetery"); const [hasSelection,setHasSelection]=useState(false);
-  const [location,setLocation]=useState(""); const [radius,setRadius]=useState("5"); const [items,setItems]=useState<Result[]>([]);
+  const [location,setLocation]=useState(""); const [radius,setRadius]=useState("10"); const [items,setItems]=useState<Result[]>([]);
   const [appliedCategory,setAppliedCategory]=useState("cemetery"); const [total,setTotal]=useState(0); const [searched,setSearched]=useState(false); const [busy,setBusy]=useState(false); const [error,setError]=useState(""); const [selected,setSelected]=useState<number|null>(null);
   const selectedCategory=categories.find(item=>item.id===category);
   const comingSoon=!!selectedCategory && selectedCategory.published_count===0 && !(category in importedServiceNotes);

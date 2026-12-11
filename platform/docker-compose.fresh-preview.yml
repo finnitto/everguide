@@ -1,0 +1,112 @@
+name: waylanta-fresh-preview
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - fresh_redis_data:/data
+    networks:
+      shared:
+        aliases: [waylanta-fresh-redis]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  api:
+    build:
+      context: ./apps/api
+    environment: &fresh_environment
+      APP_ENV: development
+      SSL_CERT_FILE: /run/waylanta-trust/ca-certificates.crt
+      DATABASE_URL: ${WAYLANTA_FRESH_DATABASE_URL:?Fresh database URL required}
+      REDIS_URL: redis://waylanta-fresh-redis:6379/0
+      CELERY_BROKER_URL: redis://waylanta-fresh-redis:6379/1
+      CELERY_RESULT_BACKEND: redis://waylanta-fresh-redis:6379/2
+      CORS_ALLOWED_ORIGINS: http://localhost:3001,http://127.0.0.1:3001
+      IDENTITY_REVIEW_CREDENTIALS: ${WAYLANTA_FRESH_REVIEW_CREDENTIALS:?Reviewer credentials required}
+      OVERTURE_FEED_ENABLED: 'true'
+      OVERTURE_AUTO_PROCESS: 'true'
+      OVERTURE_RELATED_SERVICES_ENABLED: 'false'
+      OVERTURE_SCHEDULED_TASKS_ENABLED: 'false'
+      OVERTURE_WATCHDOG_ENABLED: 'false'
+      OVERTURE_AUTO_PUBLISH: 'true'
+      PRICE_ENRICHMENT_ENABLED: 'true'
+      NEW_LISTING_WORKFLOW_ENABLED: 'true'
+      NEW_LISTING_HANDOFF_ENABLED: 'false'
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "127.0.0.1:8001:8000"
+    volumes:
+      - type: bind
+        source: ${WAYLANTA_LOCAL_CA_FILE:?Trusted local CA file required}
+        target: /run/waylanta-trust/ca-certificates.crt
+        read_only: true
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      shared:
+        aliases: [waylanta-fresh-api]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+  worker:
+    build:
+      context: ./apps/api
+    user: "10001:10001"
+    environment: *fresh_environment
+    command: ["celery", "-A", "app.celery_app:celery_app", "worker", "--loglevel=INFO", "--concurrency=1"]
+    volumes:
+      - fresh_boundary_cache:/var/lib/everguide/cache
+      - type: bind
+        source: ${WAYLANTA_LOCAL_CA_FILE:?Trusted local CA file required}
+        target: /run/waylanta-trust/ca-certificates.crt
+        read_only: true
+    depends_on:
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    networks: [shared]
+  beat:
+    build:
+      context: ./apps/api
+    user: "10001:10001"
+    environment: *fresh_environment
+    command: ["celery", "-A", "app.celery_app:celery_app", "beat", "--loglevel=INFO", "--schedule=/tmp/celerybeat-schedule"]
+    depends_on:
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    networks: [shared]
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile.local-preview
+      args:
+        HTTP_PROXY: http://http.docker.internal:3128
+        HTTPS_PROXY: http://http.docker.internal:3128
+        NEXT_PUBLIC_API_BASE_URL: http://localhost:8001
+      secrets: [npm_ca]
+    environment:
+      DIRECTORY_INTERNAL_API_URL: http://waylanta-fresh-api:8000
+    ports:
+      - "127.0.0.1:3001:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [shared]
+networks:
+  shared:
+    external: true
+    name: everguide_default
+volumes:
+  fresh_redis_data:
+  fresh_boundary_cache:
+secrets:
+  npm_ca:
+    file: ${WAYLANTA_LOCAL_CA_FILE:?Trusted local CA file required}

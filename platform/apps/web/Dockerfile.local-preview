@@ -1,0 +1,24 @@
+# syntax=docker/dockerfile:1.7
+# Local Docker Desktop preview; the proxy CA remains a build secret.
+FROM node:24-alpine AS dependencies
+WORKDIR /app
+COPY package*.json ./
+ARG HTTP_PROXY
+ARG HTTPS_PROXY
+RUN --mount=type=cache,target=/root/.npm,sharing=locked --mount=type=secret,id=npm_ca,required=true \
+    NODE_EXTRA_CA_CERTS=/run/secrets/npm_ca npm_config_proxy="${HTTP_PROXY:-$HTTPS_PROXY}" npm_config_https_proxy="${HTTPS_PROXY:-$HTTP_PROXY}" npm install
+FROM node:24-alpine AS builder
+WORKDIR /app
+COPY --from=dependencies /app/node_modules ./node_modules
+COPY . .
+ARG NEXT_PUBLIC_API_BASE_URL=http://localhost:8001
+ENV NEXT_TELEMETRY_DISABLED=1 NEXT_PUBLIC_API_BASE_URL=${NEXT_PUBLIC_API_BASE_URL} WAYLANTA_SEARCH_INDEXING=false
+RUN npm run build
+FROM node:24-alpine AS runner
+WORKDIR /app
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=3000 WAYLANTA_SEARCH_INDEXING=false
+COPY --from=builder /app/public ./public
+COPY --from=builder /app/.next/standalone ./
+COPY --from=builder /app/.next/static ./.next/static
+EXPOSE 3000
+CMD ["node", "server.js"]

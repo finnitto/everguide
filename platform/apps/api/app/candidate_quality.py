@@ -35,7 +35,7 @@ CATEGORY_TERMS = {
         "funeralfinder", "localfuneral", "funeralchoice", "listing service",
     ),
     "cemetery": (
-        "cemetery", "cemeteries", "cemetary", "cemetaries",
+        "cemetery", "cemeteries", "cemetary", "cemetaries", "cemerty",
         "churchyard", "burial ground", "natural burial", "woodland burial",
         "green burial", "woodlands burial", "burial meadow",
     ),
@@ -67,6 +67,7 @@ FUNERAL_TERMS = (
 OVERTURE_IMPORT_SERVICE_TYPES = {
     "funeral_director_candidate": "funeral_director",
     "direct_cremation_provider": "direct_cremation",
+    "repatriation_specialist": "repatriation",
     "funeral_plan_provider": "funeral_plan",
     "crematorium": "crematorium",
     "celebrant": "celebrant",
@@ -77,7 +78,7 @@ OVERTURE_IMPORT_SERVICE_TYPES = {
 
 # Other categories remain available through verified business registration.
 OVERTURE_CORE_SERVICE_CLASSES = frozenset({
-    "funeral_director_candidate", "direct_cremation_provider", "cemetery", "crematorium",
+    "funeral_director_candidate", "direct_cremation_provider", "repatriation_specialist", "cemetery", "crematorium",
 })
 
 THURROCK_OUTWARD_CODES = {
@@ -204,6 +205,11 @@ def classify_service(
     # funeral-director branches, even when Overture supplies funeral taxonomy.
     if any(term in fields for term in CATEGORY_TERMS["cemetery"]):
         return "cemetery"
+
+    # Require an explicit specialist signal; a director that happens to offer
+    # repatriation is still classified by its primary funeral-director name.
+    if not explicit_director and (re.search(r"\brepatriation\b", name_text) or taxonomy_raw in {"repatriation_service", "funeral_repatriation_service"}):
+        return "repatriation_specialist"
 
     # Direct-cremation businesses are retained under their own service class.
     # A funeral director whose trading name explicitly identifies it as such

@@ -7,6 +7,25 @@ from app.identity_review_auth import require_identity_reviewer
 from app.main import app
 
 
+def test_reason_filters_apply_before_pagination_without_modifying_candidates():
+    from app.models import OvertureCandidate
+    from app.routers.overture import list_overture_candidates
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with sessionmaker(bind=engine)() as db:
+        db.add_all([
+            OvertureCandidate(gers_id="1", candidate_name="Alpha", outcome="exception_review", assessment={"reasons": "invalid_or_missing_uk_postcode"}),
+            OvertureCandidate(gers_id="2", candidate_name="Beta", outcome="exception_review", assessment={"reasons": "overture_first_party_website_unavailable"}),
+            OvertureCandidate(gers_id="3", candidate_name="Gamma", outcome="exception_review", assessment={"publication_gate": {"status": "held", "reasons": ["invalid_or_missing_uk_postcode"]}}),
+        ]); db.commit()
+        included = list_overture_candidates(queue="review", reason="invalid_or_missing_uk_postcode", limit=1, db=db)
+        excluded = list_overture_candidates(queue="review", reason="invalid_or_missing_uk_postcode", reason_mode="exclude", db=db)
+        assert included["count"] == 2 and len(included["items"]) == 1
+        assert excluded["count"] == 1 and excluded["items"][0]["candidate_name"] == "Beta"
+        assert db.query(OvertureCandidate).count() == 3
+    engine.dispose()
+
+
 def test_review_queue_includes_publication_holds_and_supports_search_and_pagination():
     from app.models import OvertureCandidate
     from app.routers.overture import list_overture_candidates

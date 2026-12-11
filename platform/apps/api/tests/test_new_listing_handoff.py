@@ -1,0 +1,202 @@
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.database import Base
+from app.models import AuditEvent, Branch, OvertureCandidate, OvertureImportRun, PricingEvidence, Provider, ProviderAccessRequest, SourceObservation
+from app.new_listing_handoff import PreparedListing, insert_prepared_draft, preview_destination
+from app.routers.overture import NewListingPreviewPayload, preview_new_listing_handoff, receive_new_listing_draft
+from app.handoff_preview_client import destination_endpoint, preview_batch, transfer_draft, _RejectRedirects
+
+
+@pytest.fixture
+def db():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    yield session
+    session.close(); engine.dispose()
+
+
+def record(**changes):
+    return {"gers_id": "new-id", "name": "Example Funeral Directors", "postcode": "SS6 7AA",
+            "taxonomy_primary": "funeral_service", **changes}
+
+
+def prepared(**changes):
+    return PreparedListing(record=record(address_line_1="1 High Street", town_city="Rayleigh", latitude=51.5, longitude=0.6,
+        geography_scope="england", source="Overture Places", sources_json=[{"provider": "test", "license": "CDLA"}]),
+        source_release="2026-11-18.0", first_party_evidence={"point_in_scope": True,
+        "verification_status": "reachable", "robots_allowed": True, "website_url": "https://example.test",
+        "enrichment_approval": {"status": "auto_approved", "provider_id": 999}}, **changes)
+
+
+def test_existing_identity_is_skipped_without_changes(db):
+    db.add(OvertureCandidate(gers_id="new-id", candidate_name="Original", raw_data={"keep": True})); db.commit()
+    assert preview_destination(db, record())["status"] == "skip_existing_overture_id"
+    assert db.query(OvertureCandidate).one().raw_data == {"keep": True}
+
+
+def test_matching_registered_branch_is_held_across_categories(db):
+    provider = Provider(trading_name="Example Funeral Directors", provider_type="repatriation", status="published")
+    provider.branches = [Branch(branch_name="Example Funeral Directors", address_line_1="1 High Street",
+                                town_city="Rayleigh", postcode="ss6 7aa", status="published")]
+    db.add(provider); db.commit()
+    result = preview_destination(db, record())
+    assert result["status"] == "review" and "possible_existing_listing" in result["reasons"]
+    assert db.query(Provider).one().status == "published"
+
+
+def test_pending_registration_without_postcode_is_held(db):
+    db.add(ProviderAccessRequest(service_category="funeral_director", business_name="Example Funeral Directors",
+        contact_name="Example", contact_email="test@example.test", status="pending")); db.commit()
+    assert "possible_pending_business_registration" in preview_destination(db, record())["reasons"]
+
+
+def test_matching_nearby_branch_with_different_postcode_is_held(db):
+    provider = Provider(trading_name="Example Funeral Directors", provider_type="funeral_director", status="published")
+    provider.branches = [Branch(branch_name="Example Funeral Directors", address_line_1="1 High Street",
+        town_city="Rayleigh", postcode="SS6 8BB", latitude=51.501, longitude=0.601, status="published")]
+    db.add(provider); db.commit()
+    result = preview_destination(db, record(latitude=51.5, longitude=0.6))
+    assert "possible_existing_nearby_listing" in result["reasons"]
+
+
+def test_unrelated_category_and_invalid_postcode_cannot_be_ready(db):
+    result = preview_destination(db, record(name="Flowers", taxonomy_primary="florist", postcode=""))
+    assert set(result["reasons"]) == {"category_not_confirmed_in_scope", "missing_or_invalid_identity_or_postcode"}
+
+
+def test_preview_is_read_only_and_holds_duplicate_ids_in_request(db):
+    payload = NewListingPreviewPayload(records=[record(), record()])
+    result = preview_new_listing_handoff(payload, db=db)
+    assert [row["status"] for row in result["items"]] == ["ready_for_further_checks", "review"]
+    assert db.query(OvertureCandidate).count() == 0
+    assert db.query(Provider).count() == 0
+
+
+def test_handoff_endpoint_requires_reviewer_authentication():
+    from app.main import app
+    with TestClient(app) as client:
+        response = client.post("/api/v1/overture/handoff/preview", json={"records": [record()]})
+        transfer = client.post("/api/v1/overture/handoff/drafts", json=prepared().model_dump(mode="json"))
+    assert response.status_code in {401, 403}
+    assert transfer.status_code in {401, 403}
+
+
+@pytest.mark.parametrize("bad", ["http://example.test", "https://a.test/path", "https://u:p@a.test", "https://a.test/?query=1"])
+def test_client_rejects_unsafe_destination_origins(bad):
+    with pytest.raises(ValueError):
+        destination_endpoint(bad)
+
+
+def test_client_sends_authenticated_preview_and_refuses_redirects():
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def read(self, size): return b'{"items": []}'
+    class Opener:
+        def open(self, request, timeout):
+            assert request.full_url == "https://example.test/api/v1/overture/handoff/preview"
+            assert request.get_header("Authorization") == "Bearer token"
+            return Response()
+    assert preview_batch("https://example.test", "token", [record()], opener=Opener()) == {"items": []}
+    assert _RejectRedirects().redirect_request(None, None, 302, "", {}, "https://other.test") is None
+
+
+def test_draft_transfer_is_idempotent_and_preserves_prices_as_pending(db):
+    payload = prepared(prices=[{"service_category": "cremation", "service_name": "Simple funeral", "fee_type": "package",
+        "amount": "1000", "source_name": "Price list", "source_url": "https://example.test/prices.pdf",
+        "source_rights_basis": "Overture source", "source_retrieved_at": "2026-12-01T12:00:00Z", "evidence_sha256": "a" * 64}])
+    result = insert_prepared_draft(db, payload, reviewer="test"); db.commit()
+    assert result["status"] == "inserted_draft" and result["price_count"] == 1
+    candidate = db.query(OvertureCandidate).one()
+    assert candidate.outcome == "enrichment_approved"
+    assert candidate.first_party_evidence["enrichment_approval"]["provider_id"] == candidate.provider_id
+    assert db.query(Provider).one().status == "draft"
+    assert db.query(Branch).one().status == "draft"
+    assert db.query(PricingEvidence).one().review_status == "pending"
+    assert db.query(SourceObservation).count() == 1
+    assert db.query(AuditEvent).count() == 1
+    assert insert_prepared_draft(db, payload, reviewer="test")["status"] == "skip_existing_overture_id"
+    assert db.query(Provider).count() == db.query(PricingEvidence).count() == 1
+
+
+def test_transfer_rechecks_destination_and_never_changes_matching_business(db):
+    provider = Provider(trading_name="Example Funeral Directors", provider_type="funeral_director", status="published")
+    provider.branches = [Branch(branch_name="Example Funeral Directors", address_line_1="1 High Street",
+                                town_city="Rayleigh", postcode="SS6 7AA", status="published")]
+    db.add(provider); db.commit()
+    assert insert_prepared_draft(db, prepared(), reviewer="test")["status"] == "review"
+    assert db.query(Provider).one().status == "published"
+    assert db.query(OvertureCandidate).count() == 0
+
+
+def test_transfer_holds_unverified_evidence_and_missing_approval(db):
+    data = prepared().model_dump()
+    data["first_party_evidence"]["robots_allowed"] = False
+    assert insert_prepared_draft(db, PreparedListing(**data), reviewer="test")["status"] == "review"
+    assert db.query(Provider).count() == 0
+
+
+def test_transfer_rechecks_a_registration_added_after_preview(db):
+    assert preview_destination(db, record())["status"] == "ready_for_further_checks"
+    db.add(ProviderAccessRequest(service_category="funeral_director", business_name="Example Funeral Directors",
+        contact_name="Example", contact_email="test@example.test", status="pending")); db.commit()
+    assert insert_prepared_draft(db, prepared(), reviewer="test")["status"] == "review"
+    assert db.query(Provider).count() == 0
+
+
+def test_invalid_price_fails_before_creating_anything(db):
+    payload = prepared(prices=[{"service_category": "cremation", "service_name": "Simple funeral", "fee_type": "package",
+        "amount": "1000", "amount_upper": "500", "source_name": "Price list", "source_url": "https://example.test/prices.pdf",
+        "source_rights_basis": "Overture source", "source_retrieved_at": "2026-12-01T12:00:00Z", "evidence_sha256": "a" * 64}])
+    with pytest.raises(ValueError): insert_prepared_draft(db, payload, reviewer="test")
+    assert db.query(Provider).count() == db.query(OvertureCandidate).count() == 0
+
+
+def test_draft_endpoint_requires_explicit_enablement(db, monkeypatch):
+    from app.config import settings
+    from fastapi import HTTPException
+    monkeypatch.setattr(settings, "new_listing_handoff_enabled", False)
+    with pytest.raises(HTTPException) as error:
+        receive_new_listing_draft(prepared(), reviewer="test", db=db)
+    assert error.value.status_code == 409
+    assert db.query(Provider).count() == 0
+
+
+def test_transfer_client_requires_https_and_posts_to_drafts():
+    class Response:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def read(self, size): return b'{"status":"inserted_draft"}'
+    class Opener:
+        def open(self, request, timeout):
+            assert request.full_url == "https://example.test/api/v1/overture/handoff/drafts"
+            return Response()
+    assert transfer_draft("https://example.test", "token", {}, opener=Opener())["status"] == "inserted_draft"
+    with pytest.raises(ValueError): transfer_draft("http://example.test", "token", {})
+
+
+def test_transfer_client_selects_completed_local_run(db, monkeypatch, capsys):
+    from app import database, handoff_preview_client
+    payload = prepared()
+    run = OvertureImportRun(status="completed", outcomes={"_meta": {"run_type": "new_listing_scan"}})
+    db.add(run); db.flush()
+    candidate = OvertureCandidate(gers_id="new-id", candidate_name="Example Funeral Directors", postcode="SS6 7AA",
+        source_release="2026-11-18.0", raw_data=payload.record, first_party_evidence=payload.first_party_evidence,
+        outcome="enrichment_approved", last_import_run_id=run.id)
+    db.add(candidate); db.commit()
+    run_id = run.id
+    seen = []
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=db.bind))
+    monkeypatch.setattr(handoff_preview_client, "transfer_draft", lambda destination, token, prepared: seen.append(prepared) or {"status": "inserted_draft"})
+    monkeypatch.setattr("sys.argv", ["handoff", "--run-id", str(run_id), "--transfer"])
+    monkeypatch.setenv("WAYLANTA_DESTINATION_URL", "https://example.test")
+    monkeypatch.setenv("WAYLANTA_REVIEWER_TOKEN", "token")
+    handoff_preview_client.main()
+    assert len(seen) == 1 and seen[0]["record"]["gers_id"] == "new-id"
+    assert seen[0]["prices"] == []
+    assert '"status": "draft_transfer"' in capsys.readouterr().out

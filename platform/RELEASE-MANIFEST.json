@@ -157,5 +157,6 @@
     "checksum_and_source_commit": "Recorded in the external package manifest and SHA-256 sidecar; intentionally not embedded in RELEASE-MANIFEST.json because that file is itself included in the archive.",
     "ci_artifact_retention_days": 14,
     "release_signoff": "Not granted. The artifact is a validated release candidate only; target-host backup, replacement and operator sign-off remain outstanding."
-  }
+  },
+  "historical_artifact_notice": "Historical 2.8.0 packaging manifest; not an inventory or configuration statement for the current working tree. See docs/TECHNICAL-REQUIREMENTS.md and CHANGELOG.md."
 }

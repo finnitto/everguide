@@ -11,11 +11,14 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
+from app.service_categories import OVERTURE_RELATED_TAXONOMIES
+
 from app.candidate_quality import (
     THURROCK_OUTWARD_CODES,
     OVERTURE_IMPORT_SERVICE_TYPES,
     classify_service,
     is_valid_uk_postcode,
+    normalise_text,
     normalise_postcode,
 )
 
@@ -62,10 +65,12 @@ def assess_overture_candidate(
         # Overture website fields are contributor leads, not service classification evidence.
         website="",
         description=row.get("description", ""),
-        include_related=include_related,
+        include_related=include_related or str(row.get("taxonomy_primary") or "").lower() in OVERTURE_RELATED_TAXONOMIES,
     )
     if service_class == "service_category_conflict":
         return _result(row, "exception_review", ["conflicting_service_category_evidence"], service_class, [], None)
+    if service_class == "uncertain":
+        return _result(row, "exception_review", ["service_category_not_confirmed"], service_class, [], None)
     if service_class not in OVERTURE_IMPORT_SERVICE_TYPES:
         return _result(row, "excluded", [f"not_funeral_director:{service_class}"], service_class, [], None)
 
@@ -104,6 +109,8 @@ def assess_overture_candidate(
         reasons.append("source_level_licence_missing_or_unrecognised")
     if not str(row.get("name") or "").strip() or len(str(row.get("name")).strip()) < 3:
         reasons.append("provider_name_missing")
+    if normalise_text(row.get("name")) in {"cemetery", "graveyard", "crematorium", "burial ground", "funeral directors", "funeral director"}:
+        reasons.append("non_distinctive_service_name")
 
     # Supporting evidence only blocks when an upstream assessor has positively
     # identified a material contradiction. Missing, unreachable or absent
@@ -134,6 +141,7 @@ def assess_overture_candidate(
         "point_outside_official_thurrock_boundary",
         "point_outside_official_england_boundary",
         "source_level_licence_missing_or_unrecognised",
+        "non_distinctive_service_name",
         "conflicting_identity_or_branch_evidence",
         "first_party_identity_mismatch",
         "first_party_identity_unverified",

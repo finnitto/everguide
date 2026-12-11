@@ -34,6 +34,12 @@ def publication_retry_due(candidate, *, now=None):
     # decision. Older records used a misleading disabled label for this state.
     if not gate.get("checked_at") and gate.get("reason") in {"awaiting_publication_check", "automatic_publication_disabled"}:
         return True
+    # A newly corroborated place explicitly clears the old check timestamp;
+    # keep the prior gate for audit and allow one fresh publication decision.
+    identity = (getattr(candidate, 'first_party_evidence', None) or {}).get('independent_place_identity') or {}
+    if (not gate.get('checked_at') and identity.get('status') == 'matched'
+            and (candidate.assessment or {}).get('previous_place_identity_gate')):
+        return True
     checked = _timestamp(gate.get("checked_at"))
     assessed = _timestamp(candidate.last_checked_at)
     if checked and assessed and assessed > checked:

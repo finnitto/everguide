@@ -21,7 +21,7 @@ def test_related_services_require_verified_registration_or_claim():
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine); db = sessionmaker(bind=engine)()
     branches = {}
-    for name, kind in [("Unclaimed", "florist"), ("Registered", "florist"), ("Claimed", "florist"), ("Cemetery", "cemetery"), ("Woodland Burial Ground", "cemetery")]:
+    for name, kind in [("Unclaimed", "florist"), ("Registered", "florist"), ("Claimed", "florist"), ("Town Cemetery", "cemetery"), ("Woodland Burial Ground", "cemetery"), ("Example Repatriation", "repatriation")]:
         provider = Provider(trading_name=name, provider_type=kind, status="published")
         branch = Branch(branch_name=name, address_line_1="1 High Street", town_city="Grays", postcode="RM17 5LS", status="published"); provider.branches=[branch]
         db.add(provider); db.flush(); branches[name]=branch
@@ -29,9 +29,10 @@ def test_related_services_require_verified_registration_or_claim():
     account=BusinessAccount(email="owner@example.com",password_hash="hash"); db.add(account);db.flush()
     db.add(BusinessListingAccess(account_id=account.id,branch_id=branches["Claimed"].id,granted_by="reviewer"));db.commit()
     names={b.branch_name for b in db.query(Branch).join(Provider).filter(providers._service_source_policy()).all()}
-    assert names=={"Registered","Claimed","Cemetery","Woodland Burial Ground"}
+    assert names=={"Registered","Claimed","Town Cemetery","Woodland Burial Ground","Example Repatriation"}
     counts={item["id"]:item["published_count"] for item in providers.public_service_categories(db=db)["items"]}
     assert counts["florist"]==2 and counts["cemetery"]==2 and counts["woodland_burial"]==1 and counts["caterer"]==0
+    assert counts["repatriation"] == 1
     db.close();engine.dispose()
 
 
@@ -299,7 +300,7 @@ def test_combined_cemetery_crematorium_appears_in_both_and_pet_sites_stay_hidden
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine); factory = sessionmaker(bind=engine)
     with factory() as db:
-        for name, kind in [("Basildon Cemetery & Crematorium", "cemetery"), ("Quiet Cemetery", "cemetery"), ("Essex Pet Crematorium", "crematorium"), ("Human Crematorium", "crematorium")]:
+        for name, kind in [("Basildon Cemetery & Crematorium", "cemetery"), ("Quiet Cemetery", "cemetery"), ("Cemetery", "cemetery"), ("Essex Pet Crematorium", "crematorium"), ("Human Crematorium", "crematorium")]:
             provider = Provider(trading_name=name, provider_type=kind, status="published")
             provider.branches = [Branch(branch_name=name, address_line_1="1 High Street", town_city="London", postcode="EC2V 5AA", latitude=51.5, longitude=-.1, status="published")]
             db.add(provider)

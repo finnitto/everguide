@@ -1,46 +1,44 @@
-# Waylanta product requirements and milestones
+# Waylanta product requirements
 
-**Working baseline:** 4 December 2026. This document describes agreed requirements and current development work; it is not a declaration of production readiness. The local portal contains uncommitted changes beyond GitHub `main`.
+**Working-tree review: 11 December 2026.** This is the agreed product direction and a working implementation assessment, not production acceptance. See [technical requirements and milestones](TECHNICAL-REQUIREMENTS.md) for what is implemented and what remains.
 
-## Purpose and principles
+## Purpose
 
-Help bereaved families navigate UK practical tasks, funeral arrangements, grief support and remembrance at their own pace. Use concise, empathetic language, show sources and limitations, and let families choose independently. Keep family guidance free. Do not imply that a listing is an endorsement, or allow paid placement to distort ordinary ranking.
+Help bereaved families find clear, compassionate and independent UK guidance, make arrangements at their own pace and discover relevant local services. Provide useful family-facing guidance free of charge. Show sources, uncertainty and the difference between a directory listing and an independently assessed recommendation.
 
-## Family journey and directory
+## Family journey
 
-- Provide three stages of practical guidance, nation-specific official links, optional browser-local checklist progress, item-specific highlighted guidance and a return route.
-- Provide funeral-director location/radius search, map, profile, source-backed prices and comparison of up to three branches. Retain search state and distinguish unknown, unverified and reviewed information.
-- Organise related services around funeral care and specialist help; funeral places; gatherings; personalisation; remembrance; and online remembrance. Present available factual information and explain gaps. Online platforms do not require a fabricated location.
-- Make service categories inclusive of florists, printers, memorial providers, caterers, musicians, AV and livestreaming, celebrants, repatriation, cemeteries, crematoria, natural burial grounds, transport and venues. A listing does not assert that every provider offers funeral-specific work.
+- Offer practical steps for the first days, funeral arrangements and later weeks and months, plus grief support and links to trusted organisations. Review nation-specific legal and service guidance against authoritative sources.
+- Provide an optional checklist with a clear route to relevant guidance and back. Explain that its progress is stored in the user's browser and is not synced or private from other users of that device.
+- Provide accessible, responsive navigation and interaction across public and admin pages.
 
-## Sources, approval and prices
+## Directory and pricing
 
-Overture is the sole automated funeral-director discovery source. Verified direct business registration is a separate route and must work for businesses absent from Overture. Preserve GERS, release, contributor and source lineage. Automatically approve enrichment and publication when evidence satisfies applicable safeguards; route obvious conflicts to exceptions. Never equate approval for enrichment with a completed enrichment or publication.
+- Find funeral directors and other supported locations by town, postcode or radius, with an interactive map where location data is available. Retain search context when users return from profiles.
+- Let families compare up to three funeral-director branches. Show available prices with service, price basis, source, retrieval date and review status. Do not present an unknown price as zero or imply all provider costs are included.
+- Arrange directory categories around funeral care, places, gatherings, personalisation and remembrance. Clearly mark coverage limitations. Online memorial services do not require a fabricated local address.
+- Deterministic HTML and text-PDF extraction must work without an OpenAI API key. Auto-approve only source-backed, unambiguous eligible prices; keep conflicting amounts and conditions for review. The current implementation has limited source-row rules; OCR and complete price coverage are not implemented.
 
-Use Overture-supplied websites, safe bounded redirects and deterministic extraction for HTML and text-based PDFs; no OpenAI API key is required. Respect website access and robots restrictions. Retain source, retrieval date, service, amount, basis and option details; distinguish human-reviewed, automatically checked and unverified evidence. Do not expose prices that cannot be bound safely to a service. Scanned PDFs need separate OCR assessment.
+## Discovery, evidence and publication
 
-## Businesses and ethical sustainability
+- Overture is the sole automated import source for funeral directors, direct cremation providers, repatriation specialists, cemeteries, crematoria and natural burial grounds. Preserve GERS, release and contributor/source lineage. Verify that the category and location are appropriate; incorrect source classifications are exceptions, not proof of ineligibility.
+- Automatically approve eligible candidates for enrichment and publication when the relevant evidence and safeguards are satisfied. Website availability, enrichment approval, price results and public publication are distinct states. Missing website access alone must not be presented as proof a place does not exist.
+- Use first-party operator and council evidence to corroborate identity and propose corrections. Corrected fields must retain original Overture data, the source and review trail. Conflicting, stale or insufficient evidence stays in review. **This end-to-end correction path remains to be completed.**
+- Consolidate confirmed duplicates without losing source IDs. Distinguish a different branch from a duplicate or a different brand sharing a domain. Existing reviewer-confirmed linking is not comprehensive automatic consolidation.
+- Admins need separate publication and enrichment queues, clear hold reasons and actionable status; archive and restore candidates and pending price rows with a recorded reason. Archiving does not itself change publication or approval.
 
-Providers can request a claim or submit a new listing, subject to independent reviewer verification of authority. Access is branch-scoped; new listings remain drafts until a separate publication decision. Providers may update their contact information and submit prices for review. Recovery codes are short-lived and single-use, with sessions revoked after use. Manual verification and delivery are current limitations.
+## Business participation and sustainability
 
-Optional subscriptions may fund useful business tools after a pilot demonstrates demand. Free listings must remain useful and fairly ranked; clearly identify any future paid promotion or commercial relationship. Payments and advertising are not yet implemented.
+A business absent from Overture can register; an existing business can request a claim. Verify authority before granting branch-scoped access. Let verified providers submit updates and prices for review, and offer secure single-use recovery. Other local-service categories are registration or claim-led under the current source policy. Their coverage may be incomplete, and upcoming categories must be clearly identified.
 
-## Current milestones and acceptance criteria
+Explore optional subscriptions only after testing demand. Keep free listings useful and fairly ranked; disclose commercial relationships and label any future advertising. Payment features and a real business cohort are not yet established.
 
-| Milestone | Next deliverable | Acceptance criteria |
-| --- | --- | --- |
-| Related-service quality | Reconcile the 62 classification changes and 92-record Thurrock pilot; improve website category evidence and detect duplicates. | Published links are not silently recategorised; ambiguous cases remain auditable exceptions; a representative sample demonstrates useful precision before wider import. |
-| Funeral-price quality | Measure source coverage and mapping using representative HTML and PDF material; resolve unsafe, stale and duplicate evidence. | Labels and amounts remain bound to their original service and source; unsafe legacy extracts are held; reviewed records remain auditable; coverage and unresolved cases are reported. |
-| Provider onboarding | Simulate and then pilot registration, claims, competing claims, verification, listing updates, price review and recovery. | Access is granted only to the verified branch; withdrawn or conflicting claims are held; recovery is single-use and expires; actual businesses have not been contacted without permission. |
-| Expand coverage | Improve location, source and publication quality before enabling the related-services feed beyond the bounded pilot. | Categories remain separate and measured against agreed thresholds; absence from a directory is not treated as proof of absence. |
-| Production readiness | Security, accessibility, privacy, retention, observability, backup/restore, deployment and support. | Operational and product owners approve a tested production plan. A temporary public link is not production hosting. |
+## Acceptance priorities
 
-See [technical requirements](TECHNICAL-REQUIREMENTS.md), [development handover](DEVELOPMENT-HANDOVER.md) and [related-services pilot](RELATED-SERVICES-PILOT.md) for implementation and snapshot details.
+1. Complete and validate source-backed corrections, branch identity and duplicate consolidation on the current pilot, including safeguards for incorrect addresses, nearby sites and historical locations.
+2. Reprocess eligible candidates after deploying the tested changes, compare outcomes with the prior pilot and inspect representative published and held records against their sources.
+3. Measure price extraction and standard-service mapping quality across representative HTML and PDFs; investigate stale, conflicting and ambiguous evidence.
+4. Validate registration, claims, verification, updates and recovery with a small consenting cohort.
+5. Complete coverage, accessibility, editorial, operational, privacy and production-readiness checks before wider launch.
 
-## Source policy — 5 December 2026
-
-Overture intake, automatic assessment and publication focus on funeral directors, direct cremation providers, cemeteries, crematoria and natural or woodland burial grounds. Florists, celebrants, musicians, memorial providers, caterers, printers and all other related services participate through verified business registration or verified claims. Existing source records and access grants are retained. Public related-service searches require an accepted registration or verified branch claim; the directory may be incomplete. Do not imply Overture provides full coverage or endorsement.
-
-Related-service categories with no currently visible published listings show a coming-soon message, practical questions and a business registration link. Categories with listings remain searchable; an empty local search offers a wider radius and explains that other options may exist. Availability counts follow the public listing visibility policy, not all stored businesses, and lookup errors remain distinct from an empty result. Core funeral and burial-place categories remain searchable even if their count is zero.
-
-The service directory retains its journey cards. A card whose services have no visible published listings is marked “Adding soon”; on mixed cards only the unavailable service choices are muted and marked with a clock icon. Available choices use higher contrast; cards provide hover, focus and selected states. Upcoming choices remain accessible and lead to guidance and registration information. Availability refreshes when the page is revisited, and search errors must not be represented as an empty category.
+The local pilot and working tree are development evidence, not proof of nationwide coverage or production readiness. See [release history](../CHANGELOG.md), [technical milestones](TECHNICAL-REQUIREMENTS.md) and [workflow diagrams](WORKFLOWS.md).

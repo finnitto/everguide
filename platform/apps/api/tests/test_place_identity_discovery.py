@@ -1,0 +1,209 @@
+from app.place_identity_discovery import discover_council_place, MAX_PAGES
+
+
+def test_council_discovery_requires_same_page_exact_name_and_postcode():
+    lookup = lambda _: {'name': 'Example Council', 'url': 'https://example.gov.uk/'}
+    def verify(url):
+        if url.endswith('/'):
+            return {'status': 'reachable', 'robots_allowed': True, 'place_links': [
+                {'name': 'Watling Street Cemetery', 'url': 'https://example.gov.uk/watling'},
+                {'name': 'Watling Street Cemetery', 'url': 'https://impostor.example/watling'}]}
+        return {'status': 'reachable', 'robots_allowed': True, 'final_url': url,
+                'place_identity_evidence': [{'name': 'Watling Street Cemetery', 'postcode': 'DA2 6AA'}]}
+    result = discover_council_place('Watling Street Cemetery', 'DA2 6AA', lookup=lookup, verifier=verify, sitemap_lookup=lambda _: [])
+    assert result['status'] == 'matched' and result['source_url'] == 'https://example.gov.uk/watling'
+    assert result['pages_checked'] == 2
+    assert discover_council_place('Watling Street Cemetery', 'DA2 6AB', lookup=lookup, verifier=verify, sitemap_lookup=lambda _: [])['status'] == 'unconfirmed'
+    assert discover_council_place('Other Cemetery', 'DA2 6AA', lookup=lookup, verifier=verify, sitemap_lookup=lambda _: [])['status'] == 'unconfirmed'
+
+
+def test_discovery_respects_robots_and_bounded_crawl():
+    lookup = lambda _: {'name': 'Council', 'url': 'https://example.gov.uk/'}
+    def verify(url):
+        return {'status': 'reachable', 'robots_allowed': True, 'place_links': [
+            {'name': 'Burial grounds', 'url': f'https://example.gov.uk/{n}'} for n in range(100)]}
+    result = discover_council_place('Unknown Cemetery', 'DA2 6AA', lookup=lookup, verifier=verify, sitemap_lookup=lambda _: [])
+    assert result['status'] == 'unconfirmed' and result['pages_checked'] <= MAX_PAGES
+    blocked = discover_council_place('Unknown Cemetery', 'DA2 6AA', lookup=lookup,
+                                     verifier=lambda _: {'status': 'robots_disallowed', 'robots_allowed': False})
+    assert blocked['status'] == 'check_failed' and blocked['pages_checked'] == 1
+
+
+def test_ambiguous_authority_is_not_guessed():
+    assert discover_council_place('Example Cemetery', 'DA2 6AA', lookup=lambda _: None)['status'] == 'unconfirmed'
+
+
+def test_discovery_uses_only_same_host_sitemap_pages_and_matches_row():
+    lookup = lambda _: {'name': 'Council', 'url': 'https://example.gov.uk/'}
+    def verify(url):
+        if url.endswith('/'):
+            return {'status': 'reachable', 'robots_allowed': True}
+        return {'status': 'reachable', 'robots_allowed': True, 'final_url': url, 'place_identity_evidence': [
+            {'name': 'West Thurrock Cemetery', 'postcode': 'RM20 4BH', 'source_type': 'operator_table_row'},
+            {'name': 'Grays New Cemetery', 'postcode': 'RM17 6SY', 'source_type': 'operator_table_row'}]}
+    sitemap = lambda _: ['https://attacker.example/cemeteries', 'https://example.gov.uk/cemeteries']
+    matched = discover_council_place('West Thurrock Cemetery', 'RM20 4BH', lookup=lookup, verifier=verify, sitemap_lookup=sitemap)
+    assert matched['status'] == 'matched' and matched['source_url'] == 'https://example.gov.uk/cemeteries'
+    mismatch = discover_council_place('West Thurrock Cemetery', 'RM17 6SY', lookup=lookup, verifier=verify, sitemap_lookup=sitemap)
+    assert mismatch['status'] == 'unconfirmed'
+
+
+def test_discovery_task_records_matched_evidence_and_requeues_only_held_candidate(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+    from app.models import Base, OvertureCandidate, OvertureImportRun
+    from app import database, place_identity_discovery
+    engine = create_engine('sqlite://', connect_args={'check_same_thread': False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    monkeypatch.setattr(database, 'SessionLocal', factory)
+    monkeypatch.setattr(place_identity_discovery, 'discover_council_place', lambda name, postcode, **kwargs: {
+        'status': 'matched', 'source_url': 'https://example.gov.uk/cemetery', 'matched_name': name, 'matched_postcode': postcode})
+    with factory() as db:
+        candidate = OvertureCandidate(gers_id='place', candidate_name='Example Cemetery', postcode='DA2 6AA',
+            status='enrichment_approved', outcome='enrichment_approved', raw_data={'name': 'Example Cemetery', 'taxonomy_primary': 'cemetery'},
+            assessment={'publication_gate': {'status': 'held', 'checked_at': '2026-01-01', 'reasons': ['place_identity_not_independently_confirmed']}})
+        db.add(candidate); db.flush()
+        run = OvertureImportRun(status='queued', records_received=1, records_processed=0, outcomes={'_meta': {'candidate_ids': [candidate.id]}})
+        db.add(run); db.commit(); run_id, candidate_id = run.id, candidate.id
+    result = place_identity_discovery.discover_held_place_identities.run(run_id)
+    with factory() as db:
+        candidate = db.get(OvertureCandidate, candidate_id)
+        assert result['matched'] == 1
+        assert candidate.first_party_evidence['independent_place_identity']['status'] == 'matched'
+        assert 'checked_at' not in candidate.assessment['publication_gate']
+        assert candidate.assessment['previous_place_identity_gate']['checked_at'] == '2026-01-01'
+        from app.overture_publication import publication_retry_due
+        assert publication_retry_due(candidate)
+        candidate.assessment = {**candidate.assessment, 'publication_gate': {'status': 'held', 'checked_at': '2026-12-07T12:00:00Z', 'reasons': ['place_identity_not_independently_confirmed']}}
+        assert not publication_retry_due(candidate)
+    engine.dispose()
+
+
+def test_street_and_alias_require_same_item_and_no_postcode_conflict():
+    from app.place_identity_discovery import _match_place_evidence
+    row = {'name': 'Watling Street Burial Ground', 'address_text': 'Watling Street, Dartford', 'postcode': '', 'source_type': 'operator_table_row'}
+    assert _match_place_evidence('Watling Street Cemetery', 'DA2 6AA', 'Watling St', row) == 'name_and_street'
+    assert _match_place_evidence('Watling Street Cemetery', 'DA2 6AA', 'Other Street', row) is None
+    assert _match_place_evidence('Cemetery', 'DA2 6AA', 'Watling St', row) is None
+    assert _match_place_evidence('Watling Street Cemetery', 'DA2 6AA', 'Watling St', {**row, 'postcode': 'DA2 6AB'}) is None
+    assert _match_place_evidence('Grays New Cemetery', 'RM17 6DU', 'Chadwell Road', {'name': 'Grays Old Cemetery', 'address_text': 'Chadwell Road'}) is None
+
+
+def test_council_table_extracts_name_and_street_without_postcode():
+    from app.website_checks import _extract_place_page_evidence
+    result = _extract_place_page_evidence('<table><tr><td>Stone Cemetery, St James Lane, Stone</td></tr></table>')
+    assert result[0]['name'] == 'Stone Cemetery'
+    assert result[0]['address_text'] == 'St James Lane, Stone'
+    assert result[0]['postcode'] == ''
+
+
+def test_prose_section_cannot_combine_name_and_unrelated_street():
+    from app.place_identity_discovery import _match_place_evidence
+    item = {'name': 'Stone Cemetery', 'address_text': 'For Swanscombe visit St James Lane', 'source_type': 'operator_page_section'}
+    assert _match_place_evidence('Stone Cemetery', 'DA9 9DX', 'St James Lane', item) is None
+
+
+def test_candidate_can_be_checked_before_publication_and_requires_a_usable_postcode():
+    from types import SimpleNamespace
+    from app.place_identity_discovery import place_identity_check_eligible
+    candidate = SimpleNamespace(outcome='exception_review', postcode='DA10 0BP', assessment={}, first_party_evidence={})
+    assert place_identity_check_eligible(candidate, 'cemetery')
+    candidate.postcode = ''
+    assert not place_identity_check_eligible(candidate, 'cemetery')
+    candidate.postcode = 'DA10 0BP'
+    assert not place_identity_check_eligible(candidate, 'funeral_director_candidate')
+    candidate.first_party_evidence = {'independent_place_identity': {'status': 'matched'}}
+    assert not place_identity_check_eligible(candidate, 'cemetery')
+    candidate.first_party_evidence = {}
+    candidate.assessment = {'publication_gate': {'checked_at': '2026-12-07', 'reasons': ['postcode_coordinate_mismatch']}}
+    assert not place_identity_check_eligible(candidate, 'cemetery')
+
+
+def test_nearby_place_duplicates_with_missing_or_different_postcodes_are_held():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from app.models import Base, OvertureCandidate
+    from app.overture_tasks import _overture_identity_collision_flags
+    engine = create_engine('sqlite://')
+    Base.metadata.create_all(engine)
+    def place(gers, name, postcode, lat, lon):
+        return OvertureCandidate(gers_id=gers, candidate_name=name, postcode=postcode,
+            raw_data={'name': name, 'taxonomy_primary': 'cemetery', 'latitude': lat, 'longitude': lon},
+            assessment={'service_class': 'cemetery'}, status='exception_review', outcome='exception_review')
+    with Session(engine) as db:
+        first = place('a', 'Northfleet Cemetery', 'DA11 8HN', 51.4356, 0.3352)
+        second = place('b', 'Northfleet Cemerty', '', 51.4357, 0.3352)
+        distant = place('c', 'Northfleet Cemetery', 'DA11 9QT', 51.45, 0.34)
+        different = place('d', 'Northfleet Old Cemetery', '', 51.4356, 0.3352)
+        db.add_all([first, second, distant, different]); db.commit()
+        assert _overture_identity_collision_flags(db, first)[0]
+        assert _overture_identity_collision_flags(db, second)[0]
+        assert not _overture_identity_collision_flags(db, distant)[0]
+        assert not _overture_identity_collision_flags(db, different)[0]
+    engine.dispose()
+
+
+def test_section_entrance_street_is_explicit_and_rejects_conflicting_postcode():
+    from app.place_identity_discovery import _match_place_evidence
+    item = {'name': 'Swanscombe Cemetery', 'postcode': '', 'source_type': 'operator_page_section',
+            'address_text': 'Entrance at the Swanscombe Street end is via a traditional gate.'}
+    assert _match_place_evidence('Swanscombe Cemetery', 'DA10 0BP', 'Swanscombe St', item) == 'name_and_entrance_street'
+    assert _match_place_evidence('Swanscombe Cemetery', 'DA10 0BP', 'Swanscombe St', {**item, 'postcode':'DA10 0AA'}) is None
+    assert _match_place_evidence('Swanscombe Cemetery', 'DA10 0BP', 'Swanscombe St', {**item, 'address_text':'Swanscombe Street is nearby.'}) is None
+
+
+def test_council_table_name_and_address_separate_cells_keep_rows_isolated():
+    from app.website_checks import _extract_place_page_evidence
+    html = '<table><tr><td>Stone Cemetery</td><td>St James Lane, Stone, DA9 9DX</td></tr><tr><td>Swanscombe Cemetery</td><td>Swanscombe Street, DA10 0BP</td></tr></table>'
+    result = _extract_place_page_evidence(html)
+    assert result[0]['name'] == 'Stone Cemetery' and result[0]['postcode'] == 'DA99DX'
+    assert result[1]['name'] == 'Swanscombe Cemetery' and result[1]['postcode'] == 'DA100BP'
+    assert 'Swanscombe' not in result[0]['address_text']
+
+
+def test_reviewed_duplicate_keeps_lineage_and_no_longer_blocks_canonical():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from app.models import Base, OvertureCandidate, AuditEvent
+    from app.overture_tasks import _overture_identity_collision_flags
+    from app.routers.overture import resolve_candidate_duplicate, DuplicateResolutionPayload
+    engine = create_engine('sqlite://'); Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        def make(gers):
+            return OvertureCandidate(gers_id=gers, candidate_name='Northfleet Cemetery', postcode='DA11 8HW',
+                raw_data={'name':'Northfleet Cemetery','taxonomy_primary':'cemetery','latitude':51.4356,'longitude':0.3352},
+                assessment={'service_class':'cemetery'}, outcome='exception_review', status='exception_review')
+        primary, duplicate = make('primary'), make('duplicate')
+        db.add_all([primary, duplicate]);db.commit()
+        assert _overture_identity_collision_flags(db, primary)[0]
+        resolve_candidate_duplicate(duplicate.id, DuplicateResolutionPayload(canonical_candidate_id=primary.id, reason='Council name and matching location'), reviewer='admin', db=db)
+        assert not _overture_identity_collision_flags(db, primary)[0]
+        assert db.get(OvertureCandidate, duplicate.id).gers_id == 'duplicate'
+        assert duplicate.assessment['duplicate_review']['canonical_gers_id'] == 'primary'
+        assert db.query(AuditEvent).one().action == 'duplicate_candidate_linked'
+    engine.dispose()
+
+
+def test_duplicate_resolution_rejects_self_and_cross_category_without_changes():
+    import pytest
+    from fastapi import HTTPException
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from app.models import Base, OvertureCandidate, AuditEvent
+    from app.routers.overture import resolve_candidate_duplicate, DuplicateResolutionPayload
+    engine = create_engine('sqlite://'); Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        a = OvertureCandidate(gers_id='cem', candidate_name='Northfleet Cemetery', postcode='DA11 8HW',
+            raw_data={'name': 'Northfleet Cemetery', 'taxonomy_primary':'cemetery'}, outcome='exception_review', status='exception_review')
+        b = OvertureCandidate(gers_id='fd', candidate_name='Example Funeral Directors', postcode='DA11 8HW',
+            raw_data={'name': 'Example Funeral Directors', 'taxonomy_primary':'funeral_service'}, outcome='exception_review', status='exception_review')
+        db.add_all([a,b]); db.commit()
+        with pytest.raises(HTTPException):
+            resolve_candidate_duplicate(a.id, DuplicateResolutionPayload(canonical_candidate_id=a.id, reason='Same location'), reviewer='admin', db=db)
+        with pytest.raises(HTTPException):
+            resolve_candidate_duplicate(a.id, DuplicateResolutionPayload(canonical_candidate_id=b.id, reason='Same location'), reviewer='admin', db=db)
+        assert not (a.assessment or {}).get('duplicate_review')
+        assert db.query(AuditEvent).count() == 0
+    engine.dispose()

@@ -1,5 +1,8 @@
 # Waylanta workflow diagrams
 
+> **Current working-tree note — 11 December 2026:** This document contains historical snapshots. For the current implementation, source policy, local pilot results, outstanding work and milestones use the [technical requirements](TECHNICAL-REQUIREMENTS.md) and [product requirements](PRODUCT-REQUIREMENTS.md). Historical job counts, links, dates and configuration below are not current runtime guarantees.
+
+
 **Code baseline:** `cce39a2`, 3 December 2026. Diagrams describe implemented paths and their boundaries, not an assurance that an optional runtime switch is enabled or that every provider has complete data. For requirements and future milestones see [Technical requirements](TECHNICAL-REQUIREMENTS.md).
 
 ## 1. Family support and checklist

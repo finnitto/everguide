@@ -205,3 +205,40 @@ def test_related_generic_schema_requires_specific_service_description():
     assert _extract_related_business_data(page(row),row["url"])[0]["categories"] == ["stationery"]
     assert _extract_related_business_data(page({**row,"description":"Funeral printing equipment supplier"}),row["url"]) == []
     assert _extract_related_business_data(page({**row,"description":"Business printing"}),row["url"]) == []
+def test_place_evidence_requires_a_named_section_with_one_postcode():
+    from app.website_checks import _extract_place_page_evidence
+    html = '<h1>Watling Street Cemetery</h1><p>Watling Street, DA2 6AA</p><h2>Other locations</h2><p>RM1 1AA</p>'
+    assert _extract_place_page_evidence(html) == [{'name': 'Watling Street Cemetery', 'postcode': 'DA26AA', 'address_text': 'Watling Street, DA2 6AA', 'source_type': 'operator_page_section'}]
+    assert _extract_place_page_evidence('<h1>Cemetery</h1><p>DA2 6AA and DA1 1AA</p>') == []
+
+
+def test_council_table_identity_is_bound_to_its_own_row():
+    from app.website_checks import _extract_place_page_evidence
+    page = '<table><tr><td>West Thurrock Cemetery, Sandy Lane, RM20&nbsp;4BH</td><td>1914</td></tr><tr><td>Grays New Cemetery, Chadwell Road, RM17 6SY</td></tr></table>'
+    assert _extract_place_page_evidence(page) == [
+        {'name': 'West Thurrock Cemetery', 'postcode': 'RM204BH', 'address_text': 'Sandy Lane, RM20 4BH', 'source_type': 'operator_table_row'},
+        {'name': 'Grays New Cemetery', 'postcode': 'RM176SY', 'address_text': 'Chadwell Road, RM17 6SY', 'source_type': 'operator_table_row'}]
+
+
+def test_place_links_are_same_host_and_location_specific():
+    from app.website_checks import _extract_place_links
+    html = '<a href="/watling">Watling Street Cemetery</a><a href="https://other.test/c">Other Cemetery</a>'
+    assert _extract_place_links(html, 'https://council.gov.uk/') == [{'name': 'Watling Street Cemetery', 'url': 'https://council.gov.uk/watling'}]
+
+
+def test_search_forms_only_allow_same_site_get_search():
+    from app.website_checks import _extract_same_site_search
+    form = '<form action="/search" method="get"><input type="search" name="q"></form>'
+    assert _extract_same_site_search(form, 'https://council.gov.uk/') == {'url': 'https://council.gov.uk/search', 'parameter': 'q'}
+    assert _extract_same_site_search(form.replace('method="get"', 'method="post"'), 'https://council.gov.uk/') is None
+    assert _extract_same_site_search(form.replace('/search', 'https://other.test/search'), 'https://council.gov.uk/') is None
+
+
+
+def test_funeral_provider_structured_identity_can_mention_cemetery_without_being_rejected():
+    import json
+    record = {'@type': 'FuneralHome', 'name': 'Example Funeral Directors',
+              'address': {'streetAddress': '1 High Street', 'addressLocality': 'Grays', 'postalCode': 'RM17 5LS'}}
+    page = '<title>Example Funeral Directors</title><p>We arrange funerals at the local cemetery.</p><script type="application/ld+json">' + json.dumps(record) + '</script>'
+    assert website_checks._extract_funeral_provider_data(page)['postcode'] == 'RM17 5LS'
+    assert website_checks._extract_funeral_provider_data(page.replace('Example Funeral Directors</title>', 'Local Cemetery</title>')) is None

@@ -3,11 +3,11 @@ import re
 from collections import Counter
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func, distinct, text, or_, String, cast
+from sqlalchemy import func, distinct, text, or_, and_, exists, not_, String, cast
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.config import settings
-from app.models import OvertureCandidate, OvertureImportRun, Provider, Branch, AuditEvent
+from app.models import OvertureCandidate, OvertureImportRun, Provider, Branch, AuditEvent, CandidateReviewArchive
 from app.overture_approval import assess_overture_candidate
 from app.overture_publication import lookup_postcodes, postcode_location_reason, publication_retry_due
 from app.pricing_enrichment import (
@@ -20,12 +20,13 @@ from app.overture_tasks import (
     process_overture_candidates, _is_non_first_party_url, _normalised_assessment_row,
     _overture_website_urls,
     _overture_identity_collision_flags, _existing_provider_match,
-    publish_overture_drafts, _uses_related_classification, _core_overture_candidate,
+    publish_overture_drafts, _uses_related_classification, _core_overture_candidate, _overture_candidate_service_class,
 )
-from app.candidate_quality import OVERTURE_IMPORT_SERVICE_TYPES, classify_service, normalise_identity_name
+from app.candidate_quality import OVERTURE_IMPORT_SERVICE_TYPES, classify_service, normalise_identity_name, is_valid_uk_postcode
 from app.overture_feed import poll_latest_overture_release
 from app.identity_review_auth import require_identity_reviewer
 from app.service_categories import pilot_category_name_supported, OVERTURE_RELATED_TAXONOMIES
+from app.new_listing_handoff import PreparedListing, insert_prepared_draft
 
 router = APIRouter(prefix="/api/v1/overture", tags=["Overture discovery and approval"], dependencies=[Depends(require_identity_reviewer)])
 OVERTURE_ENRICHMENT_BATCH_SIZE = 20
@@ -40,9 +41,65 @@ class EnrichmentApprovalPayload(BaseModel):
     review_notes: str = Field(min_length=3, max_length=1000)
 
 
+class DuplicateResolutionPayload(BaseModel):
+    canonical_candidate_id: int = Field(gt=0)
+    reason: str = Field(min_length=3, max_length=1000)
+
+
+class CandidateArchivePayload(BaseModel):
+    candidate_ids: list[int] = Field(min_length=1, max_length=200)
+    queue: str
+    action: str
+    reason: str = Field(min_length=3, max_length=1000)
+
+
 class FailedPriceRetryPayload(BaseModel):
     source_run_id: int = Field(gt=0)
     recheck_no_price_sample: bool = False
+
+
+class NewListingPreviewPayload(BaseModel):
+    records: list[dict] = Field(min_length=1, max_length=100)
+
+
+@router.post("/handoff/preview")
+def preview_new_listing_handoff(payload: NewListingPreviewPayload, db: Session = Depends(get_db)):
+    """Read-only duplicate screening; does not reserve, transfer or publish listings."""
+    from app.new_listing_handoff import preview_destination
+    results = []
+    seen = set()
+    for raw in payload.records:
+        gers_id = str(raw.get("gers_id") or "").strip()
+        if gers_id and gers_id in seen:
+            result = {"status": "review", "reasons": ["duplicate_in_request"], "service_class": None}
+        else:
+            result = preview_destination(db, raw)
+        if gers_id:
+            seen.add(gers_id)
+        results.append({"gers_id": gers_id, **result})
+    return {"items": results, "message": "Preview only; no records were transferred or changed."}
+
+
+@router.post("/handoff/drafts")
+def receive_new_listing_draft(payload: PreparedListing, reviewer: str = Depends(require_identity_reviewer), db: Session = Depends(get_db)):
+    """Insert only a new draft; recheck the destination inside the transaction."""
+    if not settings.new_listing_handoff_enabled:
+        raise HTTPException(409, "The new-listing handoff is not enabled on this destination.")
+    if settings.overture_auto_publish:
+        raise HTTPException(409, "Disable automatic publication before accepting draft transfers.")
+    try:
+        result = insert_prepared_draft(db, payload, reviewer=reviewer)
+        if result["status"] == "inserted_draft":
+            db.commit()
+        else:
+            db.rollback()
+        return result
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(422, str(exc)) from exc
+    except Exception:
+        db.rollback()
+        raise
 
 
 @router.get("/service-category-summary")
@@ -80,6 +137,13 @@ def _publication_decision(db, candidate, postcodes):
     return _publication_decisions(db, [candidate], postcodes)[0]
 
 
+def _website_only_exception(candidate):
+    """A missing website alone does not invalidate an Overture place."""
+    return (candidate.outcome == "exception_review" and
+            set(filter(None, str((candidate.assessment or {}).get("reasons") or "").split(";")))
+            == {"overture_first_party_website_unavailable"})
+
+
 def _publication_decisions(db, candidates, postcodes):
     items = []
     for candidate in candidates:
@@ -91,7 +155,9 @@ def _publication_decisions(db, candidates, postcodes):
         scope = str(raw.get("geography_scope") or "thurrock").lower()
         point = evidence.get("point_in_scope")
         duplicate, coordinate_conflict = _overture_identity_collision_flags(db, candidate)
-        existing_conflict, parent = _existing_provider_match(db, row, candidate=candidate)
+        verified_website = evidence.get("verification_status") == "reachable" and evidence.get("robots_allowed") is True
+        existing_conflict, parent = _existing_provider_match(db, row, candidate=candidate, verified_website=verified_website,
+            verified_location=evidence.get("identity_evidence_status") == "matched")
         assessment = assess_overture_candidate(
             row, first_party_evidence=evidence,
             point_in_england=point if scope == "england" else None,
@@ -105,6 +171,14 @@ def _publication_decisions(db, candidates, postcodes):
             reasons.append("reviewed_duplicate_or_location_conflict")
         if not _core_overture_candidate(candidate):
             reasons.append("registration_only_service")
+        if (settings.new_listing_workflow_enabled
+                and assessment.get("service_class") in {"cemetery", "crematorium"}
+                and evidence.get("identity_evidence_status") != "matched"
+                and (evidence.get("independent_place_identity") or {}).get("status") != "matched"):
+            # A valid nearby postcode does not prove that a burial ground's
+            # name and address refer to the same place. Require named,
+            # first-party corroboration until stronger operator checks exist.
+            reasons.append("place_identity_not_independently_confirmed")
         # Apply the same first-party category and identity checks to related
         # services imported across England as to the original bounded pilot.
         if related_pilot or assessment.get("service_class") in set(OVERTURE_RELATED_TAXONOMIES.values()):
@@ -141,8 +215,7 @@ def _publication_decisions(db, candidates, postcodes):
             identity = normalise_identity_name(candidate.candidate_name)
             if identity and any(normalise_identity_name(peer.candidate_name) == identity for peer in peers):
                 reasons.append("pilot_possible_duplicate_needs_review")
-        website_only_exception = (candidate.outcome == "exception_review" and
-            set(filter(None, str((candidate.assessment or {}).get("reasons") or "").split(";"))) == {"overture_first_party_website_unavailable"})
+        website_only_exception = _website_only_exception(candidate)
         if (candidate.status != candidate.outcome or
                 not (candidate.outcome == "enrichment_approved" or website_only_exception)):
             reasons.append("candidate_no_longer_eligible_for_publication")
@@ -179,9 +252,22 @@ def start_publication_run(retry_held: bool = True, reviewer: str = Depends(requi
         if ((run.outcomes or {}).get("_meta") or {}).get("run_type") == "publication":
             return {"run_id": run.id, "status": run.status, "candidates_queued": run.records_received}
     candidates = db.query(OvertureCandidate).filter(
-        OvertureCandidate.outcome == "enrichment_approved",
+        OvertureCandidate.outcome.in_(["enrichment_approved", "exception_review"]),
         OvertureCandidate.status == OvertureCandidate.outcome).order_by(OvertureCandidate.id).all()
-    ids = [c.id for c in candidates if _core_overture_candidate(c) and (retry_held or publication_retry_due(c))]
+    ids = []
+    for candidate in candidates:
+        if not _core_overture_candidate(candidate) or not (candidate.outcome == "enrichment_approved" or (settings.new_listing_workflow_enabled and _website_only_exception(candidate))):
+            continue
+        if settings.new_listing_workflow_enabled:
+            source_run = db.get(OvertureImportRun, candidate.last_import_run_id) if candidate.last_import_run_id else None
+            source_meta = ((source_run.outcomes or {}).get("_meta") or {}) if source_run else {}
+            gate = (candidate.assessment or {}).get("publication_gate") or {}
+            if (not source_run or source_run.status != "completed"
+                    or source_meta.get("run_type") not in {"new_listing_scan", "new_listing_pilot"}
+                    or (gate.get("checked_at") and not (retry_held and gate.get("status") == "held"))):
+                continue
+        if retry_held or publication_retry_due(candidate):
+            ids.append(candidate.id)
     if not ids:
         return {"run_id": None, "status": "empty", "candidates_queued": 0}
     run = OvertureImportRun(status="queued", records_received=len(ids), records_processed=0,
@@ -209,6 +295,16 @@ def _run_dict(run, db=None):
     candidates_processed = int(run.records_processed or 0)
     candidate_ids = metadata.get("candidate_ids") or []
     live_candidate_outcomes = None
+    if (db is not None and metadata.get("run_type") in {"new_listing_scan", "new_listing_pilot"}
+            and run.status in {"processing", "price_enrichment"}):
+        checked = db.query(OvertureCandidate).filter(
+            OvertureCandidate.last_import_run_id == run.id,
+            OvertureCandidate.last_checked_at.is_not(None))
+        candidates_processed = checked.count()
+        live_candidate_outcomes = dict(db.query(
+            OvertureCandidate.outcome, func.count(OvertureCandidate.id),
+        ).filter(OvertureCandidate.last_import_run_id == run.id,
+                 OvertureCandidate.last_checked_at.is_not(None)).group_by(OvertureCandidate.outcome).all())
     if (db is not None and metadata.get("run_type") == "enrichment_retry"
             and candidate_ids and run.status in {"queued", "running", "processing", "price_enrichment"}):
         # Candidate rows commit independently within each worker batch. Count
@@ -280,6 +376,7 @@ def overture_status(db: Session = Depends(get_db)):
     latest = db.query(OvertureImportRun).order_by(OvertureImportRun.id.desc()).first()
     last_check = db.query(AuditEvent).filter(AuditEvent.entity_type == "overture_feed").order_by(AuditEvent.id.desc()).first()
     return {"pipeline_enabled": True, "automatic_processing": settings.overture_auto_process,
+        "new_listing_workflow_enabled": settings.new_listing_workflow_enabled,
         "automatic_enrichment_enabled": settings.overture_auto_process and settings.price_enrichment_enabled,
         "price_enrichment_enabled": settings.price_enrichment_enabled,
         "feed_enabled": settings.overture_feed_enabled,
@@ -310,6 +407,58 @@ def check_overture_feed_now(reviewer: str = Depends(require_identity_reviewer)):
         raise HTTPException(409, detail="Automatic Overture feed ingestion is disabled in configuration.")
     task = poll_latest_overture_release.delay()
     return {"status": "queued", "task_id": task.id, "message": "Checking Overture STAC for a new England-wide Places release."}
+
+
+@router.post("/feed/prepare-new", status_code=202)
+def prepare_new_listings(reviewer: str = Depends(require_identity_reviewer)):
+    """Start the local new-listing scan only when its safety settings are explicit."""
+    if not settings.new_listing_workflow_enabled:
+        raise HTTPException(409, "The local new-listing workflow is not configured.")
+    if (not settings.overture_feed_enabled or not settings.overture_auto_process
+            or not settings.price_enrichment_enabled or settings.overture_related_services_enabled):
+        raise HTTPException(409, "New-listing processing is unavailable: check the feed, enrichment and publication settings.")
+    task = poll_latest_overture_release.delay()
+    return {"status": "queued", "task_id": task.id,
+            "message": "Checking Overture and preparing new listings on the configured processing service."}
+
+
+@router.post("/feed/prepare-pilot", status_code=202)
+def prepare_new_listing_pilot(reviewer: str = Depends(require_identity_reviewer)):
+    """Start a capped Thurrock-area development pilot in the isolated environment."""
+    if (not settings.new_listing_workflow_enabled or not settings.overture_feed_enabled
+            or not settings.overture_auto_process or not settings.price_enrichment_enabled
+            or settings.overture_related_services_enabled):
+        raise HTTPException(409, "The isolated new-listing pilot is not configured safely.")
+    task = poll_latest_overture_release.delay(pilot=True)
+    return {"status": "queued", "task_id": task.id,
+            "message": "Preparing a bounded pilot around Thurrock, with up to 50 source records."}
+
+
+@router.post("/places/discover-identities", status_code=202)
+def queue_place_identity_discovery(reviewer: str = Depends(require_identity_reviewer), db: Session = Depends(get_db)):
+    """Check at most 25 currently held places using their official council sites."""
+    from app.place_identity_discovery import discover_held_place_identities, place_identity_check_eligible
+    active = db.query(OvertureImportRun).filter(OvertureImportRun.status.in_(['queued', 'running'])).all()
+    for run in active:
+        if ((run.outcomes or {}).get('_meta') or {}).get('run_type') == 'place_identity_discovery':
+            return {'run_id': run.id, 'status': run.status, 'message': 'A place identity check is already running.'}
+    candidates = db.query(OvertureCandidate).filter(OvertureCandidate.outcome.in_(['exception_review', 'enrichment_approved'])).order_by(OvertureCandidate.id).all()
+    held = [c for c in candidates if place_identity_check_eligible(c, _overture_candidate_service_class(c))]
+    held.sort(key=lambda c: (bool((c.first_party_evidence or {}).get('independent_place_identity')), c.id))
+    ids = [c.id for c in held[:25]]
+    if not ids:
+        return {'status': 'empty', 'message': 'No places are waiting for an identity check.'}
+    run = OvertureImportRun(status='queued', records_received=len(ids), records_processed=0,
+        outcomes={'_meta': {'run_type': 'place_identity_discovery', 'ingestion_method': 'council_place_discovery',
+                            'candidate_ids': ids, 'target_count': len(ids), 'requested_by': reviewer}})
+    db.add(run); db.flush(); db.add(AuditEvent(entity_type='overture_import_run', entity_id=run.id,
+        action='council_place_discovery_queued', actor=reviewer, detail={'candidate_count': len(ids)})); db.commit()
+    try:
+        run.celery_task_id = discover_held_place_identities.delay(run.id).id; db.commit()
+    except Exception:
+        run.status = 'failed'; run.error_message = 'Could not queue place identity discovery.'; db.commit()
+        raise HTTPException(503, run.error_message)
+    return {'run_id': run.id, 'status': run.status, 'message': f'Checking council evidence for {len(ids)} places.'}
 
 
 @router.post("/process", status_code=202)
@@ -403,7 +552,9 @@ def queue_overture_processing(reviewer: str = Depends(require_identity_reviewer)
 
 @router.get("/imports", dependencies=[Depends(require_identity_reviewer)])
 def list_overture_imports(limit: int = 20, db: Session = Depends(get_db)):
-    rows = db.query(OvertureImportRun).order_by(OvertureImportRun.id.desc()).limit(min(max(limit, 1), 100)).all()
+    running = db.query(OvertureImportRun).filter(OvertureImportRun.status.in_(['queued', 'running', 'processing', 'price_enrichment'])).order_by(OvertureImportRun.id.desc()).all()
+    recent = db.query(OvertureImportRun).filter(~OvertureImportRun.status.in_(['queued', 'running', 'processing', 'price_enrichment'])).order_by(OvertureImportRun.id.desc()).limit(min(max(limit, 1), 100)).all()
+    rows = running + recent
     return {"items": [_run_dict(row, db) for row in rows]}
 
 
@@ -445,7 +596,10 @@ def retry_failed_price_enrichment(
         raise HTTPException(404, "Source enrichment run not found.")
     source_meta = dict(((source_run.outcomes or {}).get("_meta") or {}))
     source_ids = [int(value) for value in source_meta.get("candidate_ids") or []]
-    if source_meta.get("run_type") not in {"enrichment_retry", "price_retry"} or not source_ids:
+    if source_meta.get("run_type") in {"new_listing_scan", "new_listing_pilot"}:
+        source_ids = [row[0] for row in db.query(OvertureCandidate.id)
+            .filter(OvertureCandidate.last_import_run_id == source_run.id).all()]
+    if source_meta.get("run_type") not in {"enrichment_retry", "price_retry", "new_listing_scan", "new_listing_pilot"} or not source_ids:
         raise HTTPException(409, "Only a tracked Overture enrichment run can be used as the retry source.")
 
     active_runs = db.query(OvertureImportRun).filter(
@@ -704,17 +858,88 @@ def list_pricing_enrichment_queue(
             "limit": page_size, "offset": start, "status": status}
 
 
+def _enrichment_approval_availability(candidate):
+    if candidate.outcome != 'exception_review':
+        return {'available': False, 'reason': None}
+    row = _normalised_assessment_row(dict(candidate.raw_data or {}))
+    evidence = candidate.first_party_evidence or {}
+    if _overture_candidate_service_for_review(candidate, row) not in OVERTURE_IMPORT_SERVICE_TYPES:
+        return {'available': False, 'reason': 'Confirm the service category before approving enrichment.'}
+    url = row.get('website')
+    if not url or _is_non_first_party_url(url):
+        return {'available': False, 'reason': 'A suitable Overture-supplied first-party website is required.'}
+    if not is_valid_uk_postcode(row.get('postcode') or candidate.postcode):
+        return {'available': False, 'reason': 'Confirm a valid UK postcode before approving enrichment.'}
+    if not (row.get('address_line_1') or row.get('address')) or not (row.get('town_city') or row.get('town') or row.get('locality')):
+        return {'available': False, 'reason': 'Confirm the street address and locality before approving enrichment.'}
+    reasons = set(str((candidate.assessment or {}).get('reasons') or '').split(';'))
+    if reasons & {'existing_provider_or_branch_conflict', 'possible_same_name_postcode_match', 'overture_coordinate_conflict'}:
+        return {'available': False, 'reason': 'Resolve the possible duplicate or location conflict before approving enrichment.'}
+    if evidence.get('verification_status') != 'reachable' or evidence.get('robots_allowed') is not True:
+        return {'available': False, 'reason': 'The website must pass availability and access checks before enrichment can proceed.'}
+    return {'available': True, 'reason': None}
+
+
+def _overture_candidate_service_for_review(candidate, row):
+    return classify_service(name=row.get('name') or candidate.candidate_name,
+        basic_category=row.get('basic_category'), taxonomy_primary=row.get('taxonomy_primary'), website='',
+        description=row.get('description', ''), include_related=_uses_related_classification(candidate))
+
+
 @router.get("/candidates", dependencies=[Depends(require_identity_reviewer)])
 def list_overture_candidates(outcome: str | None = None, limit: int = 100, offset: int = 0,
-                             queue: str | None = None, q: str | None = None, db: Session = Depends(get_db)):
+                             queue: str | None = None, q: str | None = None,
+                             reason: str | None = None, reason_mode: str = "include",
+                             archive_state: str = 'active', service_types: str | None = None,
+                             db: Session = Depends(get_db)):
     query = db.query(OvertureCandidate)
-    if queue not in (None, "review", "publication_held"):
+    if queue not in (None, "review", "publication_held", "enrichment", "publication"):
         raise HTTPException(400, "Unknown candidate queue")
+    if archive_state not in {'active', 'archived'}:
+        raise HTTPException(400, 'Unknown archive state')
+    if reason_mode not in {"include", "exclude"}:
+        raise HTTPException(400, "Unknown reason filter mode")
+    if service_types:
+        selected = set(service_types.split(','))
+        allowed = {'cemetery', 'crematorium', 'funeral_director_candidate', 'direct_cremation_provider', 'repatriation_specialist', 'woodland_burial'}
+        if not selected <= allowed:
+            raise HTTPException(400, 'Unknown location type')
+        stored_class = OvertureCandidate.assessment['service_class'].as_string()
+        missing_class = query.filter(stored_class.is_(None)).all()
+        natural_terms = ('woodland burial', 'woodlands burial', 'woodland cemetery', 'natural burial', 'green burial', 'burial meadow')
+        def fallback_match(candidate):
+            classification = _overture_candidate_service_class(candidate)
+            return classification in selected or ('woodland_burial' in selected and classification == 'cemetery'
+                and any(term in candidate.candidate_name.lower() for term in natural_terms))
+        fallback_ids = [candidate.id for candidate in missing_class if fallback_match(candidate)]
+        conditions = [stored_class.in_(selected), OvertureCandidate.id.in_(fallback_ids)]
+        if 'woodland_burial' in selected:
+            conditions.append(and_(stored_class == 'cemetery', or_(*(OvertureCandidate.candidate_name.ilike(f'%{term}%') for term in natural_terms))))
+        query = query.filter(or_(*conditions))
+    if reason:
+        if not re.fullmatch(r"[a-z0-9_]{1,100}", reason):
+            raise HTTPException(400, "Invalid reason filter")
+        reason_matches = func.coalesce(cast(OvertureCandidate.assessment, String), "").ilike(f"%{reason}%")
+        query = query.filter(reason_matches if reason_mode == "include" else ~reason_matches)
     publication_held = OvertureCandidate.assessment["publication_gate"]["status"].as_string() == "held"
     if queue == "publication_held":
         query = query.filter(publication_held)
     elif queue == "review":
         query = query.filter(or_(OvertureCandidate.outcome.in_(["exception_review", "awaiting_enrichment"]), publication_held))
+    elif queue in {'enrichment', 'publication'}:
+        archived = exists().where(CandidateReviewArchive.candidate_id == OvertureCandidate.id, CandidateReviewArchive.queue == queue)
+        published_listing = exists().where(Branch.id == OvertureCandidate.branch_id,
+            Branch.provider_id == OvertureCandidate.provider_id, Branch.status == 'published',
+            Provider.id == OvertureCandidate.provider_id, Provider.status == 'published')
+        if archive_state == 'archived':
+            query = query.filter(archived, published_listing if queue == 'enrichment' else not_(published_listing))
+        else:
+            query = query.filter(not_(archived))
+            if queue == 'enrichment':
+                price_status = OvertureCandidate.first_party_evidence['pricing_enrichment']['status'].as_string()
+                query = query.filter(published_listing, or_(OvertureCandidate.outcome.in_(['exception_review', 'awaiting_enrichment']), price_status.in_(['failed', 'blocked', 'review_required'])))
+            else:
+                query = query.filter(not_(published_listing), or_(publication_held, OvertureCandidate.outcome.in_(['exception_review', 'awaiting_enrichment'])))
     if q and q.strip():
         term = f"%{q.strip()}%"
         query = query.filter(or_(OvertureCandidate.candidate_name.ilike(term), OvertureCandidate.postcode.ilike(term),
@@ -723,6 +948,10 @@ def list_overture_candidates(outcome: str | None = None, limit: int = 100, offse
         query = query.filter(OvertureCandidate.outcome == outcome)
     total = query.count()
     rows = query.order_by(OvertureCandidate.candidate_name.asc()).offset(max(0, offset)).limit(min(max(1, limit), 500)).all()
+    archive_rows = {a.candidate_id: a for a in db.query(CandidateReviewArchive).filter(
+        CandidateReviewArchive.candidate_id.in_([r.id for r in rows]), CandidateReviewArchive.queue == queue).all()} if queue in {'enrichment', 'publication'} else {}
+    linked_branches = {b.id: b for b in db.query(Branch).filter(Branch.id.in_([r.branch_id for r in rows if r.branch_id])).all()}
+    linked_providers = {p.id: p for p in db.query(Provider).filter(Provider.id.in_([r.provider_id for r in rows if r.provider_id])).all()}
     return {"count": total, "items": [{"id": row.id, "gers_id": row.gers_id,
         "candidate_name": row.candidate_name, "postcode": row.postcode,
         "status": row.status, "outcome": row.outcome, "assessment": row.assessment,
@@ -730,7 +959,87 @@ def list_overture_candidates(outcome: str | None = None, limit: int = 100, offse
         "first_party_evidence": row.first_party_evidence,
         "pricing_enrichment": (row.first_party_evidence or {}).get("pricing_enrichment", {"status": "not_requested"}),
         "provider_id": row.provider_id,
-        "branch_id": row.branch_id, "last_checked_at": row.last_checked_at} for row in rows]}
+        "branch_id": row.branch_id, "last_checked_at": row.last_checked_at,
+        "listing_status": ('published' if row.branch_id in linked_branches and row.provider_id in linked_providers
+                           and linked_branches[row.branch_id].provider_id == row.provider_id
+                           and linked_branches[row.branch_id].status == 'published' and linked_providers[row.provider_id].status == 'published'
+                           else 'not_published'),
+        "enrichment_approval_action": _enrichment_approval_availability(row),
+        "archive": ({"reason": archive_rows[row.id].reason, "actor": archive_rows[row.id].actor,
+                     "created_at": archive_rows[row.id].created_at} if row.id in archive_rows else None)} for row in rows]}
+
+
+@router.post('/candidates/archive')
+def archive_candidates(payload: CandidateArchivePayload, reviewer: str = Depends(require_identity_reviewer), db: Session = Depends(get_db)):
+    if payload.queue not in {'enrichment', 'publication'} or payload.action not in {'archive', 'unarchive'}:
+        raise HTTPException(400, 'Invalid queue or action')
+    reason = payload.reason.strip()
+    if len(reason) < 3:
+        raise HTTPException(400, 'Please provide a reason of at least three characters')
+    ids = sorted(set(payload.candidate_ids))
+    if any(i <= 0 for i in ids):
+        raise HTTPException(400, 'Invalid candidate ID')
+    candidates = db.query(OvertureCandidate).filter(OvertureCandidate.id.in_(ids)).with_for_update().all()
+    if len(candidates) != len(ids):
+        raise HTTPException(404, 'One or more candidates no longer exist; no changes were made')
+    current = {row.candidate_id: row for row in db.query(CandidateReviewArchive).filter(CandidateReviewArchive.candidate_id.in_(ids), CandidateReviewArchive.queue == payload.queue).all()}
+    if any((c.id in current) != (payload.action == 'unarchive') for c in candidates):
+        raise HTTPException(409, 'The selection has changed. Refresh the queue and try again; no changes were made')
+    if payload.action == 'archive':
+        for candidate in candidates:
+            branch = db.get(Branch, candidate.branch_id) if candidate.branch_id else None
+            provider = db.get(Provider, candidate.provider_id) if candidate.provider_id else None
+            published = bool(branch and provider and branch.provider_id == provider.id and branch.status == 'published' and provider.status == 'published')
+            if payload.queue == 'enrichment':
+                price_status = ((candidate.first_party_evidence or {}).get('pricing_enrichment') or {}).get('status')
+                eligible = published and (candidate.outcome in {'exception_review', 'awaiting_enrichment'} or price_status in {'failed', 'blocked', 'review_required'})
+            else:
+                gate = (candidate.assessment or {}).get('publication_gate') or {}
+                eligible = not published and (gate.get('status') == 'held' or candidate.outcome in {'exception_review', 'awaiting_enrichment'})
+            if not eligible:
+                raise HTTPException(409, 'A selected candidate is no longer in this queue. Refresh and try again; no changes were made')
+    for candidate in candidates:
+        if payload.action == 'archive':
+            db.add(CandidateReviewArchive(candidate_id=candidate.id, queue=payload.queue, reason=reason, actor=reviewer))
+        else:
+            db.delete(current[candidate.id])
+        db.add(AuditEvent(entity_type='overture_candidate', entity_id=candidate.id,
+                          action='review_queue_' + payload.action, actor=reviewer,
+                          detail={'queue': payload.queue, 'reason': reason}))
+    db.commit()
+    return {'count': len(ids), 'message': f'{len(ids)} candidate(s) {"archived" if payload.action == "archive" else "restored"}.'}
+
+
+@router.post("/candidates/{candidate_id}/resolve-duplicate")
+def resolve_candidate_duplicate(candidate_id: int, payload: DuplicateResolutionPayload,
+                                reviewer: str = Depends(require_identity_reviewer), db: Session = Depends(get_db)):
+    """Record a reviewer-confirmed duplicate without deleting Overture lineage."""
+    if candidate_id == payload.canonical_candidate_id:
+        raise HTTPException(422, "A candidate cannot duplicate itself.")
+    ids = sorted([candidate_id, payload.canonical_candidate_id])
+    rows = db.query(OvertureCandidate).filter(OvertureCandidate.id.in_(ids)).order_by(OvertureCandidate.id).with_for_update().all()
+    if len(rows) != 2:
+        raise HTTPException(404, "Candidate or canonical candidate not found.")
+    by_id = {row.id: row for row in rows}
+    candidate, canonical = by_id[candidate_id], by_id[payload.canonical_candidate_id]
+    if candidate.outcome == 'auto_approved_published' or candidate.provider_id or candidate.branch_id:
+        raise HTTPException(409, "A linked or published candidate requires separate review.")
+    if (candidate.assessment or {}).get('duplicate_review') or (canonical.assessment or {}).get('duplicate_review'):
+        raise HTTPException(409, "Candidate or canonical candidate is already marked as a duplicate.")
+    if _overture_candidate_service_class(candidate) != _overture_candidate_service_class(canonical):
+        raise HTTPException(409, "The candidates have different service categories.")
+    reason = payload.reason.strip()
+    if len(reason) < 3:
+        raise HTTPException(422, "A reason is required.")
+    decision = {'canonical_candidate_id': canonical.id, 'canonical_gers_id': canonical.gers_id,
+                'reason': reason, 'reviewer': reviewer, 'reviewed_at': datetime.now(timezone.utc).isoformat()}
+    candidate.assessment = {**(candidate.assessment or {}), 'duplicate_review': decision}
+    candidate.status = candidate.outcome = 'exception_review'
+    db.add(AuditEvent(entity_type='overture_candidate', entity_id=candidate.id,
+                      action='duplicate_candidate_linked', actor=reviewer,
+                      detail={**decision, 'duplicate_gers_id': candidate.gers_id}))
+    db.commit()
+    return {'candidate_id': candidate.id, 'canonical_candidate_id': canonical.id, 'status': 'linked_for_review'}
 
 
 @router.post("/candidates/{candidate_id}/approve-enrichment", status_code=202)
@@ -746,6 +1055,9 @@ def approve_overture_candidate_for_enrichment(
         raise HTTPException(404, "Overture candidate not found.")
     if candidate.outcome != "exception_review":
         raise HTTPException(409, "Only candidates in exception review can use this approval action.")
+    availability = _enrichment_approval_availability(candidate)
+    if settings.new_listing_workflow_enabled and not availability['available']:
+        raise HTTPException(409, availability['reason'])
     raw = dict(candidate.raw_data or {})
     row = _normalised_assessment_row(raw)
     service_class = classify_service(

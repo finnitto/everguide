@@ -94,7 +94,7 @@ def test_forced_scan_of_same_release_creates_a_new_audited_run(monkeypatch):
     engine, factory = _session_factory()
     monkeypatch.setattr(overture_feed, "SessionLocal", factory)
     monkeypatch.setattr(overture_feed, "_get_latest_release", lambda: "2026-10-21.0")
-    monkeypatch.setattr(overture_feed, "_fetch_ons_england_geometry", lambda: {})
+    monkeypatch.setattr(overture_feed, "_get_ons_boundary", lambda scope: {})
     monkeypatch.setattr(overture_feed, "_query_latest_places", lambda release: iter([]))
     monkeypatch.setattr(overture_feed.settings, "overture_feed_enabled", True)
     monkeypatch.setattr(overture_feed.settings, "overture_auto_process", False)
@@ -176,7 +176,7 @@ def test_new_release_ingests_only_points_inside_ons_england(monkeypatch):
     engine, factory = _session_factory()
     monkeypatch.setattr(overture_feed, "SessionLocal", factory)
     monkeypatch.setattr(overture_feed, "_get_latest_release", lambda: "2026-11-11.0")
-    monkeypatch.setattr(overture_feed, "_fetch_ons_england_geometry", lambda: {
+    monkeypatch.setattr(overture_feed, "_get_ons_boundary", lambda scope: {
         "type": "Polygon", "coordinates": [[[-1, 50], [1, 50], [1, 53], [-1, 53], [-1, 50]]]
     })
     inside = {"gers_id": "inside", "name": "Inside Funeral Directors", "longitude": 0, "latitude": 51}
