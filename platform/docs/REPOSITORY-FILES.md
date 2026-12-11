@@ -2,7 +2,7 @@
 
 Generated 11 December 2026 from Git tracked files and non-ignored untracked files in this working tree. Paths are relative to the repository root and sorted case-insensitively. Files matching Git ignore rules, including tracked files matching those rules, are excluded. The historical `release_v2.8.0/` snapshot is included and labelled; it is not the maintained source tree. Existing local changes are included. Regenerate after repository changes.
 
-**Files listed:** 399.
+**Files listed:** 400.
 
 | Relative path | Purpose |
 | --- | --- |
@@ -258,6 +258,7 @@ Generated 11 December 2026 from Git tracked files and non-ignored untracked file
 | `platform/docs/REVIEWER-CREDENTIAL-OPERATIONS.md` | Documentation: Reviewer credential operations. |
 | `platform/docs/SOURCE-PERMISSIONS.md` | Documentation: Source research and reuse policy — v0.5.2. |
 | `platform/docs/STAGE3-EVIDENCE-DATA-DICTIONARY.md` | Documentation: Stage 3 — Evidence data dictionary and operating boundary. |
+| `platform/docs/TEAM-HANDOVER.md` | Detailed engineering and operations handover, including the Render public-launch plan. |
 | `platform/docs/TECHNICAL-REQUIREMENTS.md` | Documentation: Waylanta technical requirements and delivery milestones. |
 | `platform/docs/THURROCK-CANDIDATE-QUALITY-REVIEW.md` | Documentation: Thurrock Overture candidate quality review. |
 | `platform/docs/VALIDATION.md` | Documentation: Everguide validation. |

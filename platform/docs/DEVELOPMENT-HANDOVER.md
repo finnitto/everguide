@@ -1,8 +1,10 @@
 # Waylanta development handover
 
-**Reviewed 11 December 2026.** The maintained source is `platform/`. The repository working tree includes uncommitted changes beyond Git commit `048ada3`; `release_v2.8.0/` is a historical packaged snapshot. Do not equate source presence with deployment or a released version.
+**Reviewed 11 December 2026.** The maintained source is `platform/`. The implementation baseline was pushed to GitHub `main` in commit `2c9236a`; documentation may have subsequent working-tree edits; `release_v2.8.0/` is a historical packaged snapshot. Do not equate source presence with deployment or a released version.
 
 ## Start here
+
+- [Detailed engineering and operations handover](TEAM-HANDOVER.md)
 
 - [Technical requirements, observed pilot and milestones](TECHNICAL-REQUIREMENTS.md)
 - [Product requirements](PRODUCT-REQUIREMENTS.md)

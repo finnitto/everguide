@@ -1,6 +1,6 @@
 # Waylanta technical requirements and delivery milestones
 
-**Working-tree review: 11 December 2026.** The maintained application is `platform/`; `release_v2.8.0/` is a historical packaged snapshot. The checked-out Git commit is `048ada3`, with substantial uncommitted and untracked work. `platform/VERSION` is `2.8.0`; this document does not declare a new release. Code present in the working tree is not necessarily committed, pushed, deployed elsewhere, or validated in production.
+**Working-tree review: 11 December 2026.** The maintained application is `platform/`; `release_v2.8.0/` is a historical packaged snapshot. The code baseline was committed to GitHub `main` as `2c9236a` on 11 December 2026; documentation may have subsequent working-tree edits. `platform/VERSION` is `2.8.0`; this document does not declare a new release. Code present in the working tree is not necessarily committed, pushed, deployed elsewhere, or validated in production.
 
 ## Objective and scope
 
@@ -26,7 +26,7 @@ The currently agreed automated Overture intake scope is funeral directors, direc
 
 On 11 December 2026 the isolated local database `waylanta_fresh_20261207` reported Alembic revision `0029_price_review_archives`. A bounded pilot from release `2026-11-18.0` processed 48 candidates; run 2 published 24 and held 11, and a later council check matched two places and publication run 4 published those two. Current candidate outcomes total **26 published and 22 not published**. These are local test records, not an estimate of England-wide completeness. Prior results from reset databases are historical and must not be combined with this snapshot.
 
-The East Hill Lilley record is held as a conflicting florist/funeral-director classification despite first-party funeral-director evidence. A separate London Road Lilley record was automatically published; its current address and postcode need verification. This demonstrates that simply routing the taxonomy conflict to review does not finish evidence-backed correction or branch validation. Evidence-preservation and website-extraction changes in the working tree have focused tests but may not be deployed in the currently running image; inspect the target deployment before use.
+The East Hill Lilley record is held as a conflicting florist/funeral-director classification despite first-party funeral-director evidence. A separate London Road Lilley record was automatically published; its current address and postcode need verification. This demonstrates that simply routing the taxonomy conflict to review does not finish evidence-backed correction or branch validation. Evidence-preservation and website-extraction changes committed in `2c9236a` have focused tests but may not be deployed in the currently running image; inspect the target deployment before use.
 
 ## Milestones and exit criteria
 

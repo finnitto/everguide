@@ -3,7 +3,7 @@
 > **Current working-tree note — 11 December 2026:** This document contains historical snapshots. For the current implementation, source policy, local pilot results, outstanding work and milestones use the [technical requirements](docs/TECHNICAL-REQUIREMENTS.md) and [product requirements](docs/PRODUCT-REQUIREMENTS.md). Historical job counts, links, dates and configuration below are not current runtime guarantees.
 
 
-The maintained application is in this `platform/` directory. **Project documentation:** [development handover](docs/DEVELOPMENT-HANDOVER.md), [technical and product requirements with milestones](docs/TECHNICAL-REQUIREMENTS.md), [workflow diagrams](docs/WORKFLOWS.md), and [consolidated release notes](CHANGELOG.md). The portal is branded Waylanta; some repository, API, package and database identifiers still use Everguide.
+The maintained application is in this `platform/` directory. **Project documentation:** [team handover](docs/TEAM-HANDOVER.md), [development handover](docs/DEVELOPMENT-HANDOVER.md), [technical and product requirements with milestones](docs/TECHNICAL-REQUIREMENTS.md), [workflow diagrams](docs/WORKFLOWS.md), and [consolidated release notes](CHANGELOG.md). The portal is branded Waylanta; some repository, API, package and database identifiers still use Everguide.
 
 Overture is the automated funeral-director import source; verified business registration is a separate listing source. Runtime switches must be checked in the target environment. The sections below preserve the older v2.8.0 README and should be treated as historical where they differ from the current documentation.
 

@@ -2,9 +2,9 @@
 
 This is the single maintained release history for `platform/`. The `release_v2.8.0/` tree is a historical packaged snapshot, not the maintained application. Historical entries describe their own point in time; see [technical requirements](docs/TECHNICAL-REQUIREMENTS.md) for current implementation and outstanding work.
 
-## Unreleased working tree — 11 December 2026
+## Working-tree baseline committed 11 December 2026
 
-The maintained working tree contains uncommitted changes beyond commit `048ada3`; version remains `2.8.0`. Local preview has candidate and price review archives, a bounded new-listing workflow, council place checks and reviewer-confirmed duplicate linking. The deterministic price rules include certain additional service rows when their evidence qualifies. A 48-candidate local pilot completed; its counts are a point-in-time observation, not national coverage. Evidence-backed field corrections, automated duplicate consolidation and further branch conflict handling remain unfinished. Local changes and preview deployment are not a new released version or a production deployment.
+The implementation and documentation baseline following `048ada3` was committed as `2c9236a`; version remains `2.8.0`. Local preview has candidate and price review archives, a bounded new-listing workflow, council place checks and reviewer-confirmed duplicate linking. The deterministic price rules include certain additional service rows when their evidence qualifies. A 48-candidate local pilot completed; its counts are a point-in-time observation, not national coverage. Evidence-backed field corrections, automated duplicate consolidation and further branch conflict handling remain unfinished. Local changes and preview deployment are not a new released version or a production deployment.
 
 ## Previously consolidated history
 
