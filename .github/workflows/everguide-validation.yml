@@ -3,13 +3,16 @@ name: Everguide validation
 on:
   push:
     branches:
+      - main
       - stage1-overture-identity-provenance
     paths:
       - "platform/**"
+      - "render.yaml"
       - ".github/workflows/everguide-validation.yml"
   pull_request:
     paths:
       - "platform/**"
+      - "render.yaml"
       - ".github/workflows/everguide-validation.yml"
   workflow_dispatch:
 

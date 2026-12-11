@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 
 from app.celery_app import celery_app
 from app.config import settings
+from app.overture_corrections import effective_overture_record
 from app.database import SessionLocal
 from app.models import (
     AuditEvent,
@@ -207,7 +208,7 @@ def _normalise_space(value: str) -> str:
 def _candidate_matches_verified_site(candidate: OvertureCandidate, extracted: dict | None) -> bool:
     if not extracted:
         return False
-    raw = dict(candidate.raw_data or {})
+    raw = effective_overture_record(candidate)
     source_name = normalise_identity_name(raw.get("name") or candidate.candidate_name)
     page_name = normalise_identity_name(extracted.get("name"))
     if not source_name or not page_name:
@@ -243,7 +244,7 @@ def _verified_site_has_explicit_branch_conflict(
     """
     if not isinstance(extracted, dict) or extracted.get("has_complete_branch_address") is not True:
         return False
-    raw = dict(candidate.raw_data or {})
+    raw = effective_overture_record(candidate)
     source_street = normalise_identity_name(raw.get("address_line_1") or raw.get("address"))
     page_street = normalise_identity_name(extracted.get("street"))
     source_town = normalise_identity_name(raw.get("town_city") or raw.get("town") or raw.get("locality"))
@@ -1511,7 +1512,7 @@ def _set_candidate_pricing_status(
 
 
 def _branch_context(candidate: OvertureCandidate, branch) -> str:
-    raw = dict(candidate.raw_data or {})
+    raw = effective_overture_record(candidate)
     return ", ".join(
         str(value).strip()
         for value in (
@@ -1926,7 +1927,7 @@ def enrich_overture_candidate_prices(self, candidate_id: int):
         )
         db.commit()
 
-        raw = dict(candidate.raw_data or {})
+        raw = effective_overture_record(candidate)
         first_party_url = evidence.get("website_url")
         if not first_party_url:
             _set_candidate_pricing_status(

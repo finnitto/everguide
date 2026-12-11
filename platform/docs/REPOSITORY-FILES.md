@@ -2,7 +2,7 @@
 
 Generated 11 December 2026 from Git tracked files and non-ignored untracked files in this working tree. Paths are relative to the repository root and sorted case-insensitively. Files matching Git ignore rules, including tracked files matching those rules, are excluded. The historical `release_v2.8.0/` snapshot is included and labelled; it is not the maintained source tree. Existing local changes are included. Regenerate after repository changes.
 
-**Files listed:** 400.
+**Files listed:** 404.
 
 | Relative path | Purpose |
 | --- | --- |
@@ -36,9 +36,11 @@ Generated 11 December 2026 from Git tracked files and non-ignored untracked file
 | `platform/apps/api/app/new_listing_handoff.py` | Conservative new-listing destination checks and draft-only insertion. |
 | `platform/apps/api/app/overture_approval.py` | Overture-first approval policy for Everguide funeral-director locations. |
 | `platform/apps/api/app/overture_classification_audit.py` | Read-only comparison of stored Overture classifications with current rules. |
+| `platform/apps/api/app/overture_corrections.py` | Applies approved field corrections to a copy of an Overture source record. |
 | `platform/apps/api/app/overture_feed.py` | Scheduled England-wide ingestion of the latest Overture Places release. |
 | `platform/apps/api/app/overture_feed.py.bak` | Historical temporary or backup copy of overture feed py bak; not the active file. |
 | `platform/apps/api/app/overture_feed.py.pre-taxonomy-fix.bak` | Historical temporary or backup copy of overture feed py pre taxonomy fix bak; not the active file. |
+| `platform/apps/api/app/overture_location_review.py` | Verifies official place-location evidence, checks for duplicates and queues reassessment. |
 | `platform/apps/api/app/overture_publication.py` | Conservative, side-effect-free checks for publishing Overture drafts. |
 | `platform/apps/api/app/overture_tasks.py` | Persist and process Overture Places observations through the evidence-led pipeline. |
 | `platform/apps/api/app/place_identity_discovery.py` | Bounded council-site discovery for Overture burial-place exceptions. |
@@ -96,6 +98,7 @@ Generated 11 December 2026 from Git tracked files and non-ignored untracked file
 | `platform/apps/api/migrations/versions/0027_business_recovery.py` | Alembic database migration for business recovery. |
 | `platform/apps/api/migrations/versions/0028_candidate_review_archives.py` | Alembic database migration for candidate review archives. |
 | `platform/apps/api/migrations/versions/0029_price_review_archives.py` | Alembic database migration for price review archives. |
+| `platform/apps/api/migrations/versions/0030_overture_corrections.py` | Alembic database migration for separate candidate corrections. |
 | `platform/apps/api/requirements.txt` | Dependency or text specification for requirements. |
 | `platform/apps/api/tests/publication_transaction_check.py` | Integration verification script for publication transaction check. |
 | `platform/apps/api/tests/test_auto_approval_extraction.py` | Automated tests for auto approval extraction. |
@@ -145,6 +148,7 @@ Generated 11 December 2026 from Git tracked files and non-ignored untracked file
 | `platform/apps/web/.dockerignore` | Patterns excluded from the Docker build context. |
 | `platform/apps/web/app/admin/admin-review.css` | Styles for admin review. |
 | `platform/apps/web/app/admin/BusinessRecoveryRequests.tsx` | React component for business recovery requests. |
+| `platform/apps/web/app/admin/CandidateCorrection.tsx` | Reviewer form and provenance display for candidate corrections. |
 | `platform/apps/web/app/admin/layout.tsx` | Next.js layout and metadata for admin. |
 | `platform/apps/web/app/admin/LocationReview.tsx` | React component for location review. |
 | `platform/apps/web/app/admin/page.tsx` | Next.js page for the admin route. |

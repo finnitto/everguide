@@ -426,6 +426,7 @@ class OvertureCandidate(Base):
     status: Mapped[str] = mapped_column(String(32), default="awaiting_enrichment", index=True)
     outcome: Mapped[str] = mapped_column(String(32), default="awaiting_enrichment", index=True)
     raw_data: Mapped[dict] = mapped_column(JSON, default=dict)
+    approved_corrections: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     assessment: Mapped[dict] = mapped_column(JSON, default=dict)
     first_party_evidence: Mapped[dict] = mapped_column(JSON, default=dict)
     source_observation_id: Mapped[int | None] = mapped_column(ForeignKey("source_observations.id", ondelete="SET NULL"), index=True)

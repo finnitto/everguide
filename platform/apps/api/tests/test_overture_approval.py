@@ -21,7 +21,7 @@ def test_valid_overture_location_auto_approves_without_companies_house_or_websit
     result = assess_overture_candidate(row(website=""), point_in_thurrock=True)
     assert result["outcome"] == "auto_approved_eligible"
     assert result["reasons"] == ""
-    assert result["ruleset_version"] == RULESET_VERSION == "overture-first-approval-v2.2"
+    assert result["ruleset_version"] == RULESET_VERSION == "overture-first-approval-v2.3"
 
 
 def test_consistent_optional_website_evidence_does_not_change_overture_authority():

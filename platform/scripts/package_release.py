@@ -19,7 +19,7 @@ ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 COMPRESSION_LEVEL = 8
 
 EXCLUDED_DIRS = {
-    ".git", ".next", "node_modules", ".venv", "venv", "__pycache__",
+    ".git", ".next", "node_modules", ".npm", ".npm-cache", ".venv", "venv", "__pycache__",
     ".pytest_cache", ".mypy_cache", ".ruff_cache", "dist", "build",
     "coverage", "htmlcov", "data", "uploads", "backups", "releases",
     "postgres_data", "pgdata", "postgres", "quality_review", "test-output",

@@ -1,12 +1,15 @@
 from datetime import datetime, timezone
 import re
 from collections import Counter
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, StringConstraints
+from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, distinct, text, or_, and_, exists, not_, String, cast
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.config import settings
+from app.overture_corrections import effective_overture_record, verified_location
+from app.overture_location_review import location_duplicate_matches, verify_overture_place_location
 from app.models import OvertureCandidate, OvertureImportRun, Provider, Branch, AuditEvent, CandidateReviewArchive
 from app.overture_approval import assess_overture_candidate
 from app.overture_publication import lookup_postcodes, postcode_location_reason, publication_retry_due
@@ -20,9 +23,9 @@ from app.overture_tasks import (
     process_overture_candidates, _is_non_first_party_url, _normalised_assessment_row,
     _overture_website_urls,
     _overture_identity_collision_flags, _existing_provider_match,
-    publish_overture_drafts, _uses_related_classification, _core_overture_candidate, _overture_candidate_service_class,
+    publish_overture_drafts, _core_overture_candidate, _overture_candidate_service_class,
 )
-from app.candidate_quality import OVERTURE_IMPORT_SERVICE_TYPES, classify_service, normalise_identity_name, is_valid_uk_postcode
+from app.candidate_quality import OVERTURE_IMPORT_SERVICE_TYPES, normalise_identity_name, is_valid_uk_postcode
 from app.overture_feed import poll_latest_overture_release
 from app.identity_review_auth import require_identity_reviewer
 from app.service_categories import pilot_category_name_supported, OVERTURE_RELATED_TAXONOMIES
@@ -44,6 +47,30 @@ class EnrichmentApprovalPayload(BaseModel):
 class DuplicateResolutionPayload(BaseModel):
     canonical_candidate_id: int = Field(gt=0)
     reason: str = Field(min_length=3, max_length=1000)
+
+
+class CorrectionFields(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)] | None = None
+    address_line_1: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)] | None = None
+    town_city: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)] | None = None
+    postcode: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=12)] | None = None
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+
+
+class CandidateCorrectionPayload(BaseModel):
+    fields: CorrectionFields
+    source_url: HttpUrl
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=1000)]
+    expected_revision: int = Field(ge=0)
+    expected_source_observation_id: int | None = Field(ge=1)
+
+
+class PlaceLocationEvidencePayload(BaseModel):
+    council_url: HttpUrl | None = None
+    operator_url: HttpUrl | None = None
 
 
 class CandidateArchivePayload(BaseModel):
@@ -147,7 +174,7 @@ def _website_only_exception(candidate):
 def _publication_decisions(db, candidates, postcodes):
     items = []
     for candidate in candidates:
-        raw = dict(candidate.raw_data or {})
+        raw = effective_overture_record(candidate)
         import_run = db.get(OvertureImportRun, candidate.last_import_run_id) if candidate.last_import_run_id else None
         related_pilot = bool(import_run and ((import_run.outcomes or {}).get("_meta") or {}).get("ingestion_method") == "thurrock_related_pilot")
         row = _normalised_assessment_row(raw)
@@ -167,6 +194,13 @@ def _publication_decisions(db, candidates, postcodes):
             location_conflict=coordinate_conflict, existing_provider_conflict=existing_conflict,
         )
         reasons = [r for r in assessment.get("reasons", "").split(";") if r]
+        location = verified_location(candidate)
+        if location:
+            matches = location_duplicate_matches(db, candidate, values=location["values"])
+            if any(matches.values()):
+                reasons.append("verified_location_duplicate_requires_review")
+            if location.get("requires_publication_review"):
+                reasons.append("material_verified_location_change_requires_review")
         if (candidate.assessment or {}).get("duplicate_review"):
             reasons.append("reviewed_duplicate_or_location_conflict")
         if not _core_overture_candidate(candidate):
@@ -219,6 +253,8 @@ def _publication_decisions(db, candidates, postcodes):
         if (candidate.status != candidate.outcome or
                 not (candidate.outcome == "enrichment_approved" or website_only_exception)):
             reasons.append("candidate_no_longer_eligible_for_publication")
+        if candidate.approved_corrections and candidate.last_checked_at is None:
+            reasons.append("candidate_correction_requires_reassessment")
         postcode_key = " ".join(str(candidate.postcode or "").upper().split())
         location_reason = postcode_location_reason(raw, postcodes.get(postcode_key))
         if location_reason:
@@ -486,12 +522,13 @@ def queue_overture_processing(reviewer: str = Depends(require_identity_reviewer)
     terminal_price_states = {"completed", "no_prices_found", "blocked"}
     selected = []
     for candidate in candidates:
-        if not _core_overture_candidate(candidate):
+        if (not _core_overture_candidate(candidate)
+                and _overture_candidate_service_class(candidate, include_related=True) != "service_category_conflict"):
             continue
         if candidate.outcome == "awaiting_enrichment":
             selected.append(candidate)
             continue
-        if not _overture_website_urls(dict(candidate.raw_data or {})):
+        if not _overture_website_urls(effective_overture_record(candidate)):
             continue
         price_state = dict((candidate.first_party_evidence or {}).get("pricing_enrichment") or {}).get("status")
         if price_state in terminal_price_states:
@@ -861,9 +898,9 @@ def list_pricing_enrichment_queue(
 def _enrichment_approval_availability(candidate):
     if candidate.outcome != 'exception_review':
         return {'available': False, 'reason': None}
-    row = _normalised_assessment_row(dict(candidate.raw_data or {}))
+    row = _normalised_assessment_row(effective_overture_record(candidate))
     evidence = candidate.first_party_evidence or {}
-    if _overture_candidate_service_for_review(candidate, row) not in OVERTURE_IMPORT_SERVICE_TYPES:
+    if _overture_candidate_service_class(candidate) not in OVERTURE_IMPORT_SERVICE_TYPES:
         return {'available': False, 'reason': 'Confirm the service category before approving enrichment.'}
     url = row.get('website')
     if not url or _is_non_first_party_url(url):
@@ -880,10 +917,104 @@ def _enrichment_approval_availability(candidate):
     return {'available': True, 'reason': None}
 
 
-def _overture_candidate_service_for_review(candidate, row):
-    return classify_service(name=row.get('name') or candidate.candidate_name,
-        basic_category=row.get('basic_category'), taxonomy_primary=row.get('taxonomy_primary'), website='',
-        description=row.get('description', ''), include_related=_uses_related_classification(candidate))
+def _correction_available(candidate):
+    return (candidate.status in {"awaiting_enrichment", "exception_review", "enrichment_approved"}
+            and candidate.outcome != "auto_approved_published"
+            and not candidate.provider_id and not candidate.branch_id
+            and not (candidate.assessment or {}).get("duplicate_review"))
+
+
+@router.post("/candidates/{candidate_id}/verify-place-location", status_code=202)
+def queue_place_location_verification(candidate_id: int, payload: PlaceLocationEvidencePayload | None = None,
+                                     db: Session = Depends(get_db)):
+    """Queue a bounded lookup using source URLs, with the worker deriving the fields."""
+    if db.get(OvertureCandidate, candidate_id) is None:
+        raise HTTPException(404, "Overture candidate not found.")
+    try:
+        task = verify_overture_place_location.delay(candidate_id,
+            str(payload.council_url) if payload and payload.council_url else "",
+            str(payload.operator_url) if payload and payload.operator_url else "")
+    except Exception as exc:
+        raise HTTPException(503, "Could not queue place location verification.") from exc
+    return {"status": "queued", "task_id": task.id, "candidate_id": candidate_id}
+
+
+def _correction_values(candidate):
+    row = _normalised_assessment_row(effective_overture_record(candidate))
+    return {field: row.get(field) for field in CorrectionFields.model_fields}
+
+
+def _queue_corrected_candidate(candidate_id):
+    try:
+        process_overture_candidates.delay(None, 1, candidate_id)
+    except Exception:
+        return {"status": "awaiting_reassessment",
+                "message": "Correction saved. Reassessment could not be queued. Use Reassess correction to retry."}
+    return {"status": "queued_for_reassessment", "message": "Correction saved and queued for reassessment."}
+
+
+@router.post("/candidates/{candidate_id}/corrections", status_code=202)
+def approve_candidate_correction(candidate_id: int, payload: CandidateCorrectionPayload,
+                                 reviewer: str = Depends(require_identity_reviewer), db: Session = Depends(get_db)):
+    candidate = db.query(OvertureCandidate).filter_by(id=candidate_id).with_for_update().one_or_none()
+    if candidate is None:
+        raise HTTPException(404, "Overture candidate not found.")
+    if not _correction_available(candidate):
+        raise HTTPException(409, "This candidate is processing, linked, published, or outside the correction workflow.")
+    previous = candidate.approved_corrections or {}
+    if payload.expected_revision != previous.get("revision", 0):
+        raise HTTPException(409, "The correction has changed. Refresh the queue and review it again.")
+    if payload.expected_source_observation_id != candidate.source_observation_id:
+        raise HTTPException(409, "The Overture source observation has changed. Refresh the queue and review it again.")
+    if payload.source_url.scheme != "https" or payload.source_url.username or payload.source_url.password:
+        raise HTTPException(422, "Enter a public HTTPS evidence URL.")
+
+    values = payload.fields.model_dump(exclude_none=True)
+    if ("latitude" in values) != ("longitude" in values):
+        raise HTTPException(422, "Enter both latitude and longitude to correct the point.")
+    if "postcode" in values:
+        postcode = "".join(values["postcode"].upper().split())
+        if not is_valid_uk_postcode(postcode):
+            raise HTTPException(422, "Enter a valid UK postcode.")
+        values["postcode"] = f"{postcode[:-3]} {postcode[-3:]}"
+    current = _normalised_assessment_row(effective_overture_record(candidate))
+    if not any(current.get(field) != value for field, value in values.items()):
+        raise HTTPException(422, "Enter at least one changed field.")
+
+    original = _normalised_assessment_row(candidate.raw_data or {})
+    provenance = {"source_url": str(payload.source_url), "reason": payload.reason, "reviewer": reviewer,
+                  "reviewed_at": datetime.now(timezone.utc).isoformat(), "source_release": candidate.source_release,
+                  "source_observation_id": candidate.source_observation_id}
+    changes = {field: {"value": value, "original_value": original.get(field), **provenance}
+               for field, value in values.items()}
+    revision = payload.expected_revision + 1
+    db.add(AuditEvent(entity_type="overture_candidate", entity_id=candidate.id, action="field_correction_approved",
+                      actor=reviewer, detail={"revision": revision, "gers_id": candidate.gers_id, "fields": changes,
+                                              "previous_values": {field: current.get(field) for field in values},
+                                              "previous_assessment": candidate.assessment,
+                                              "previous_first_party_evidence": candidate.first_party_evidence}))
+    candidate.approved_corrections = {"revision": revision, "fields": {**previous.get("fields", {}), **changes}}
+    candidate.candidate_name = values.get("name", candidate.candidate_name)
+    candidate.postcode = values.get("postcode", candidate.postcode)
+    candidate.status = candidate.outcome = "awaiting_enrichment"
+    candidate.assessment = {"reasons": "candidate_correction_requires_reassessment"}
+    candidate.first_party_evidence = {}
+    candidate.last_checked_at = None
+    db.commit()
+    return {"candidate_id": candidate_id, "revision": revision, **_queue_corrected_candidate(candidate_id)}
+
+
+@router.post("/candidates/{candidate_id}/reassess-correction", status_code=202)
+def reassess_candidate_correction(candidate_id: int, db: Session = Depends(get_db)):
+    candidate = db.get(OvertureCandidate, candidate_id)
+    if candidate is None:
+        raise HTTPException(404, "Overture candidate not found.")
+    if not candidate.approved_corrections or candidate.status != "awaiting_enrichment" or candidate.last_checked_at is not None:
+        raise HTTPException(409, "This candidate has no pending correction to reassess.")
+    result = _queue_corrected_candidate(candidate_id)
+    if result["status"] == "awaiting_reassessment":
+        result["message"] = "Reassessment could not be queued. Try again when the worker queue is available."
+    return result
 
 
 @router.get("/candidates", dependencies=[Depends(require_identity_reviewer)])
@@ -954,6 +1085,11 @@ def list_overture_candidates(outcome: str | None = None, limit: int = 100, offse
     linked_providers = {p.id: p for p in db.query(Provider).filter(Provider.id.in_([r.provider_id for r in rows if r.provider_id])).all()}
     return {"count": total, "items": [{"id": row.id, "gers_id": row.gers_id,
         "candidate_name": row.candidate_name, "postcode": row.postcode,
+        "approved_corrections": row.approved_corrections,
+        "source_observation_id": row.source_observation_id,
+        "correction_available": _correction_available(row),
+        "correction_values": _correction_values(row) if _correction_available(row) else None,
+        "correction_pending": bool(row.approved_corrections and row.status == "awaiting_enrichment" and row.last_checked_at is None),
         "status": row.status, "outcome": row.outcome, "assessment": row.assessment,
         "overture_website_url": _normalised_assessment_row(dict(row.raw_data or {})).get("website"),
         "first_party_evidence": row.first_party_evidence,
@@ -1024,6 +1160,8 @@ def resolve_candidate_duplicate(candidate_id: int, payload: DuplicateResolutionP
     candidate, canonical = by_id[candidate_id], by_id[payload.canonical_candidate_id]
     if candidate.outcome == 'auto_approved_published' or candidate.provider_id or candidate.branch_id:
         raise HTTPException(409, "A linked or published candidate requires separate review.")
+    if candidate.status == 'processing':
+        raise HTTPException(409, "Wait for the candidate reassessment to finish before linking a duplicate.")
     if (candidate.assessment or {}).get('duplicate_review') or (canonical.assessment or {}).get('duplicate_review'):
         raise HTTPException(409, "Candidate or canonical candidate is already marked as a duplicate.")
     if _overture_candidate_service_class(candidate) != _overture_candidate_service_class(canonical):
@@ -1050,7 +1188,7 @@ def approve_overture_candidate_for_enrichment(
     db: Session = Depends(get_db),
 ):
     """Manually release an Overture exception for enrichment only, never publication."""
-    candidate = db.get(OvertureCandidate, candidate_id)
+    candidate = db.query(OvertureCandidate).filter_by(id=candidate_id).with_for_update().one_or_none()
     if candidate is None:
         raise HTTPException(404, "Overture candidate not found.")
     if candidate.outcome != "exception_review":
@@ -1058,16 +1196,9 @@ def approve_overture_candidate_for_enrichment(
     availability = _enrichment_approval_availability(candidate)
     if settings.new_listing_workflow_enabled and not availability['available']:
         raise HTTPException(409, availability['reason'])
-    raw = dict(candidate.raw_data or {})
+    raw = effective_overture_record(candidate)
     row = _normalised_assessment_row(raw)
-    service_class = classify_service(
-        name=row.get("name") or candidate.candidate_name,
-        basic_category=row.get("basic_category"),
-        taxonomy_primary=row.get("taxonomy_primary"),
-        website="",
-        description=row.get("description", ""),
-        include_related=_uses_related_classification(candidate),
-    )
+    service_class = _overture_candidate_service_class(candidate)
     if service_class not in OVERTURE_IMPORT_SERVICE_TYPES:
         raise HTTPException(409, "This Overture record is outside the supported funeral-sector service classes.")
     website_url = row.get("website")

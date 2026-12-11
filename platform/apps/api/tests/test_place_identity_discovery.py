@@ -1,6 +1,121 @@
 from app.place_identity_discovery import discover_council_place, MAX_PAGES
 
 
+def test_verified_location_correction_preserves_original_and_holds_material_move(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app import overture_location_review as locations, overture_tasks
+    from app.models import AuditEvent, Base, OvertureCandidate
+    from app.overture_corrections import effective_overture_record
+    from app.routers.overture import _publication_decision
+    from app.website_checks import _extract_place_correction_sections, _extract_structured_place_locations
+
+    council = "https://example.gov.uk/cemeteries"
+    council_root = "https://example.gov.uk/"
+    operator = "https://operator.example/venue"
+    current_operator = "https://new-operator.example/venue"
+    council_html = '''<button class="accordion-title">Example Park Cemetery and Crematorium</button>
+        <div class="accordion-content"><p>Owned and maintained by <a href="https://operator.example/">Operator</a>.</p>
+        <li>Address: Example Road, Leatherhead, Surrey, KT22 0AG</li></div>'''
+    operator_html = '''<script type="application/ld+json">{"name":"Example Park Crematorium & Cemetery",
+        "url":"https://new-operator.example/venue","address":{"streetAddress":"Example Road",
+        "addressLocality":"Leatherhead","postalCode":"KT22 0AG"},"geo":{"latitude":51.3,"longitude":-0.34}}</script>'''
+    pages = {
+        council_root: {"final_url": council_root},
+        council: {"final_url": council, "place_correction_sections": _extract_place_correction_sections(council_html)},
+        current_operator: {"final_url": current_operator, "structured_place_locations": _extract_structured_place_locations(operator_html)},
+    }
+    calls = []
+
+    def verify(url):
+        calls.append(url)
+        if url == operator:
+            return {"status": "redirect_requires_review", "robots_allowed": True, "permanent_redirect_url": current_operator}
+        return {"status": "reachable", "robots_allowed": True, "content_sha256": "digest", **pages[url]}
+
+    postcode_results = {"KT22 0AG": {"country": "England", "latitude": 51.3, "longitude": -0.34}}
+    monkeypatch.setattr(locations, "verify_candidate", verify)
+    monkeypatch.setattr(locations, "lookup_postcodes", lambda _: postcode_results)
+    def directory(path, **params):
+        if path == "places":
+            assert params["q"] == "Leatherhead"
+            return [{"name_1": "Leatherhead", "country": "England", "local_type": "Town", "latitude": 51.3, "longitude": -0.34}]
+        return [{"postcode": "KT22 0AG"}]
+
+    def operator_sitemap(root, *, match_path):
+        assert root == "https://operator.example/"
+        assert match_path("/crematoria/example-park-crematorium-cemetery")
+        assert not match_path("/crematoria/unrelated-crematorium")
+        return [operator]
+
+    monkeypatch.setattr(locations, "_postcode_directory", directory)
+    monkeypatch.setattr(locations, "council_for_postcode", lambda _: {"name": "Example Council", "url": council_root})
+    monkeypatch.setattr(locations, "council_sitemap_pages", lambda _: [council])
+    monkeypatch.setattr(locations, "site_sitemap_pages", operator_sitemap)
+    monkeypatch.setattr(overture_tasks.process_overture_candidates, "delay", lambda *args: None)
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    monkeypatch.setattr(locations, "SessionLocal", factory)
+    original = {"name": "Example Park Crematorium, Leatherhead", "address": "Grays", "town_city": "Grays",
+                "postcode": "", "latitude": 51.48, "longitude": 0.33, "taxonomy_primary": "park"}
+    with factory() as db:
+        place = OvertureCandidate(gers_id="original", candidate_name=original["name"], raw_data=original,
+                                  status="exception_review", outcome="exception_review")
+        db.add(place)
+        db.commit()
+        candidate_id = place.id
+
+    result = locations.verify_overture_place_location.run(candidate_id)
+    assert result["status"] == "corrected" and result["requires_publication_review"]
+    assert result["evidence"]["discovery"] == {"council": "named_locality", "operator": "council_linked_operator_sitemap"}
+    assert calls == [council_root, council, operator, current_operator]
+    with factory() as db:
+        place = db.get(OvertureCandidate, candidate_id)
+        assert place.raw_data == original and place.postcode == "KT22 0AG"
+        assert effective_overture_record(place)["latitude"] == 51.3
+        assert not place.approved_corrections.get("fields")
+        assert 45_000 < place.approved_corrections["automatic_location"]["source_point_distance_m"] < 55_000
+        assert db.query(AuditEvent).one().actor == "system:overture_location"
+        assert "material_verified_location_change_requires_review" in _publication_decision(db, place, postcode_results)["reasons"]
+    assert locations.verify_overture_place_location.run(candidate_id)["status"] == "already_verified"
+    engine.dispose()
+
+
+def test_location_workflow_leaves_uncertain_duplicates_unchanged(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app import overture_location_review as locations
+    from app.models import AuditEvent, Base, Branch, OvertureCandidate, Provider
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    monkeypatch.setattr(locations, "SessionLocal", factory)
+
+    def unexpected_fetch(*_):
+        raise AssertionError("No source fetch is needed to hold a known collision")
+
+    monkeypatch.setattr(locations, "verify_candidate", unexpected_fetch)
+    with factory() as db:
+        first = OvertureCandidate(gers_id="first", candidate_name="Northfleet Cemerty", status="exception_review")
+        peer = OvertureCandidate(gers_id="peer", candidate_name="Northfleet Cemetery", postcode="DA11 8HN")
+        provider = Provider(trading_name="Northfleet Cemetery", status="published")
+        branch = Branch(branch_name="Northfleet Cemetery", postcode="DA11 9QT", address_line_1="Springhead Road",
+                        town_city="Northfleet", status="published")
+        provider.branches.append(branch)
+        db.add_all([first, peer, provider]); db.commit()
+        first_id, peer_id, branch_id = first.id, peer.id, branch.id
+
+    assert locations.verify_overture_place_location.run(first_id) == {
+        "status": "duplicate_review", "candidate_ids": [peer_id], "branch_ids": [branch_id]}
+    with factory() as db:
+        assert db.get(OvertureCandidate, first_id).approved_corrections is None
+        assert db.get(Branch, branch_id).status == "published"
+        assert db.query(AuditEvent).count() == 0
+    engine.dispose()
+
+
 def test_council_discovery_requires_same_page_exact_name_and_postcode():
     lookup = lambda _: {'name': 'Example Council', 'url': 'https://example.gov.uk/'}
     def verify(url):

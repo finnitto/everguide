@@ -159,6 +159,131 @@ def test_legacy_switch_does_not_publish_overture_drafts(monkeypatch, tmp_path):
     db.close(); engine.dispose()
 
 
+@pytest.mark.parametrize("existing_listing", [False, True])
+def test_first_party_classification_resolves_without_editing_overture(monkeypatch, tmp_path, existing_listing):
+    from app.overture_approval import assess_overture_candidate
+    from app.routers.overture import _publication_decision
+
+    engine, factory = _session_factory()
+    monkeypatch.setattr(overture_tasks, "SessionLocal", factory)
+    monkeypatch.setattr(overture_tasks, "ONS_BOUNDARY_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(overture_tasks.settings, "new_listing_workflow_enabled", True)
+    monkeypatch.setattr(overture_tasks, "_fetch_ons_geometry", lambda: {
+        "type": "Polygon", "coordinates": [[[0, 0], [2, 0], [2, 2], [0, 2], [0, 0]]]
+    })
+    raw = {**_candidate_row(), "name": "Test Funeral Directors Ltd.", "taxonomy_primary": "florist"}
+    extracted = {"name": "Test Funeral Directors", "street": "1 High Street", "town": "Tilbury",
+                 "postcode": "RM18 7QX", "source_type": "schema_org_localbusiness", "has_complete_branch_address": True}
+    website = {"status": "reachable", "robots_allowed": True, "content_sha256": "a" * 64, "extracted_data": extracted}
+    monkeypatch.setattr(overture_tasks, "verify_candidate", lambda url: {**website, "final_url": url})
+
+    row = overture_tasks._normalised_assessment_row(raw)
+    incomplete = {"verification_status": "reachable", "robots_allowed": True, "website_url": raw["website"],
+                  "content_sha256": "a" * 64, "extracted_identity_evidence": {**extracted, "street": "2 High Street"}}
+    assert assess_overture_candidate(row, first_party_evidence=incomplete)["service_class"] == "service_category_conflict"
+    with factory() as db:
+        candidate = OvertureCandidate(gers_id="florist-conflict", candidate_name=raw["name"], postcode=raw["postcode"], raw_data=raw)
+        db.add(candidate)
+        if existing_listing:
+            provider = Provider(trading_name="Test Funeral Directors", website=raw["website"], status="published")
+            provider.branches.append(Branch(branch_name="Test Funeral Directors", address_line_1="2 Station Road",
+                                            town_city="Grays", postcode="RM17 5LS", status="published"))
+            db.add(provider)
+        db.commit()
+        candidate_id = candidate.id
+
+    overture_tasks.process_overture_candidates.run(None, 1, candidate_id)
+    with factory() as db:
+        candidate = db.get(OvertureCandidate, candidate_id)
+        audit = db.query(AuditEvent).filter_by(action="service_category_resolved_from_first_party").one()
+        assert audit.detail["original_taxonomy"] == "florist"
+        assert candidate.assessment["service_class"] == "funeral_director_candidate"
+        assert candidate.raw_data == raw and candidate.approved_corrections is None
+        assert candidate.candidate_name == "Test Funeral Directors Ltd."
+        gate = _publication_decision(db, candidate, {"RM18 7QX": {"country": "England", "latitude": 1.0, "longitude": 1.0}})
+        if existing_listing:
+            assert candidate.outcome == "exception_review" and candidate.branch_id is None
+            assert db.query(Branch).one().status == "published"
+            assert "existing_provider_or_branch_conflict" in gate["reasons"]
+        else:
+            assert candidate.outcome == "enrichment_approved" and gate["eligible"]
+            assert db.get(Branch, candidate.branch_id).status == "draft"
+    engine.dispose()
+
+
+def test_reviewer_correction_preserves_source_and_flows_to_publication(monkeypatch, tmp_path):
+    from fastapi import HTTPException
+    from app.routers import overture
+
+    engine, factory = _session_factory()
+    monkeypatch.setattr(overture_tasks, "SessionLocal", factory)
+    monkeypatch.setattr(overture_tasks, "ONS_BOUNDARY_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(overture_tasks, "_fetch_ons_geometry", lambda: {
+        "type": "Polygon", "coordinates": [[[0, 0], [2, 0], [2, 2], [0, 2], [0, 0]]]
+    })
+    monkeypatch.setattr(overture_tasks, "verify_candidate", lambda url: {
+        "status": "reachable", "final_url": url, "robots_allowed": True,
+        "extracted_data": {"name": "New Name Funeral Directors", "postcode": "RM17 5LS", "street": "2 Station Road",
+                           "town": "Grays", "has_complete_branch_address": True},
+    })
+    raw = {**_candidate_row(), "latitude": "51.0", "longitude": "-1.0",
+           "addresses_json": json.dumps([{"street": "1 High Street", "locality": "Tilbury"}])}
+    with factory() as db:
+        observation = SourceObservation(source_type="overture_places", source_name="Overture Places", observed_data={"record": raw})
+        db.add(observation)
+        db.flush()
+        candidate = OvertureCandidate(gers_id="gers-correction", candidate_name=raw["name"], postcode=raw["postcode"],
+            source_observation_id=observation.id, raw_data=raw, status="exception_review", outcome="exception_review",
+            first_party_evidence={"independent_place_identity": {"status": "matched"}})
+        db.add(candidate)
+        db.commit()
+        candidate_id = candidate.id
+        payload = overture.CandidateCorrectionPayload(fields={"name": "New Name Funeral Directors", "postcode": "rm175ls",
+            "address_line_1": "2 Station Road", "town_city": "Grays", "latitude": 1.0, "longitude": 1.0},
+            source_url="https://test-funerals.example/grays", reason="Operator confirms this branch", expected_revision=0,
+            expected_source_observation_id=observation.id)
+        with pytest.raises(HTTPException) as stale_source:
+            overture.approve_candidate_correction(candidate_id, payload.model_copy(update={"expected_source_observation_id": None}),
+                                                 "reviewer-42", db)
+        assert stale_source.value.status_code == 409
+        with monkeypatch.context() as unavailable:
+            def fail_to_dispatch(*args):
+                raise ConnectionError("Queue unavailable")
+
+            unavailable.setattr(overture_tasks.process_overture_candidates, "delay", fail_to_dispatch)
+            result = overture.approve_candidate_correction(candidate_id, payload, "reviewer-42", db)
+        assert result["status"] == "awaiting_reassessment"
+        assert overture.reassess_candidate_correction(candidate_id, db)["status"] == "queued_for_reassessment"
+        with pytest.raises(HTTPException) as stale:
+            overture.approve_candidate_correction(candidate_id, payload, "reviewer-42", db)
+        assert stale.value.status_code == 409
+        assert candidate.raw_data == observation.observed_data["record"] == raw
+        assert candidate.first_party_evidence == {}
+        queue_row = overture.list_overture_candidates(queue="publication", q="RM17 5LS", db=db)["items"][0]
+        assert queue_row["correction_pending"]
+        postcode_result = {"RM17 5LS": {"country": "England", "latitude": 1.0, "longitude": 1.0}}
+        assert "candidate_correction_requires_reassessment" in overture._publication_decision(db, candidate, postcode_result)["reasons"]
+        audit = db.query(AuditEvent).filter_by(action="field_correction_approved").one()
+        assert audit.actor == "reviewer-42"
+        assert audit.detail["fields"]["address_line_1"]["original_value"] == "1 High Street"
+        assert audit.detail["fields"]["postcode"]["source_observation_id"] == observation.id
+        assert audit.detail["previous_first_party_evidence"]["independent_place_identity"]["status"] == "matched"
+
+    assert overture_tasks.process_overture_candidates.run(None, 1, candidate_id)["outcomes"] == {"enrichment_approved": 1}
+    with factory() as db:
+        candidate = db.get(OvertureCandidate, candidate_id)
+        branch = db.get(Branch, candidate.branch_id)
+        assert (branch.branch_name, branch.address_line_1, branch.town_city, branch.postcode) == (
+            "New Name Funeral Directors", "2 Station Road", "Grays", "RM17 5LS")
+        assert (branch.latitude, branch.longitude, branch.status) == (1.0, 1.0, "draft")
+        assert candidate.raw_data == raw
+        assert overture._publication_decision(db, candidate, postcode_result)["eligible"]
+        with pytest.raises(HTTPException) as linked:
+            overture.approve_candidate_correction(candidate_id, payload.model_copy(update={"expected_revision": 1}), "reviewer-42", db)
+        assert linked.value.status_code == 409
+    engine.dispose()
+
+
 def test_website_exception_can_be_assessed_for_publication_independently(monkeypatch, tmp_path):
     engine, factory = _session_factory()
     monkeypatch.setattr(overture_tasks, "SessionLocal", factory)
@@ -661,6 +786,7 @@ def test_point_in_boundary_respects_holes_and_outside_points():
 
 
 def test_existing_same_parent_provider_accepts_new_distinct_branch(monkeypatch):
+    monkeypatch.setattr(overture_tasks.settings, "new_listing_workflow_enabled", False)
     engine, factory = _session_factory()
     db = factory()
     provider = Provider(trading_name="Test Funeral Directors", website="https://test-funerals.example", status="published")
@@ -677,6 +803,34 @@ def test_existing_same_parent_provider_accepts_new_distinct_branch(monkeypatch):
         "postcode": "RM18 7QX", "phone": "01375 856903"})
     assert conflict is True and matched is None
     db.close(); engine.dispose()
+
+
+@pytest.mark.parametrize("second_name, second_website, second_postcode", [
+    ("Test Funeral Services", "https://test-funerals.example", "RM18 7QX"),
+    ("Other Funeral Directors", "https://other.example", "RM16 2YJ"),
+])
+def test_matching_parent_does_not_mask_other_provider_conflicts(
+    monkeypatch, second_name, second_website, second_postcode,
+):
+    monkeypatch.setattr(overture_tasks.settings, "new_listing_workflow_enabled", False)
+    engine, factory = _session_factory()
+    with factory() as db:
+        parent = Provider(trading_name="Test Funeral Directors", website="https://test-funerals.example")
+        db.add(parent)
+        db.flush()
+        other_provider = Provider(trading_name=second_name, website=second_website)
+        other_provider.branches.append(Branch(
+            branch_name=second_name, address_line_1="1 High Street", town_city="Grays",
+            postcode=second_postcode, telephone="01375 856903",
+        ))
+        db.add(other_provider)
+        db.commit()
+        row = {
+            "name": "Test Funeral Directors", "website": "https://test-funerals.example/branch-two",
+            "postcode": "RM16 2YJ", "phone": "01375 856903",
+        }
+        assert overture_tasks._existing_provider_match(db, row) == (True, None)
+    engine.dispose()
 
 
 def test_england_scope_does_not_apply_thurrock_postcode_filter():

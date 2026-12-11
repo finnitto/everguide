@@ -45,6 +45,10 @@ def test_release_archive_contains_required_files_and_excludes_secrets_and_local_
     (root / "pgdata" / "database.db").write_bytes(b"local database")
     (root / "apps" / "web" / "node_modules" / "pkg").mkdir(parents=True)
     (root / "apps" / "web" / "node_modules" / "pkg" / "index.js").write_text("dependency", encoding="utf-8")
+    for cache_name in (".npm", ".npm-cache"):
+        cache = root / "apps" / "web" / cache_name / "_cacache"
+        cache.mkdir(parents=True)
+        (cache / "entry").write_text("cached dependency", encoding="utf-8")
     (root / "apps" / "web" / ".next").mkdir()
     (root / "apps" / "web" / ".next" / "server.js").write_text("build output", encoding="utf-8")
     (root / "secrets").mkdir()
@@ -81,6 +85,7 @@ def test_release_archive_contains_required_files_and_excludes_secrets_and_local_
     assert not any(name.startswith("data/") for name in names)
     assert not any(name.startswith("pgdata/") for name in names)
     assert not any("/node_modules/" in name for name in names)
+    assert not any("/.npm/" in name or "/.npm-cache/" in name for name in names)
     assert not any("/.next/" in name for name in names)
     assert "secrets/private.pem" not in names
 

@@ -85,6 +85,10 @@ def main():
                           outcome="enrichment_approved").order_by(OvertureCandidate.id).all())
             records = []
             for candidate in candidates:
+                if candidate.approved_corrections:
+                    preparation_holds.append({"gers_id": candidate.gers_id, "status": "review",
+                                              "reasons": ["reviewer_corrections_require_destination_review"]})
+                    continue
                 raw = candidate.raw_data or {}
                 record = {**raw, "gers_id": candidate.gers_id, "name": candidate.candidate_name,
                           "postcode": candidate.postcode}

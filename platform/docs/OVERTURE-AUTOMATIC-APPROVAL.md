@@ -6,7 +6,9 @@ Overture Places is Everguide's sole source for importing funeral directors and r
 
 Overture is the sole source for importing funeral directors and related services. Companies House is paused and is not consulted by this policy. Overture-supplied website URLs are used for deterministic conflict checks and enrichment. A reachable, robots-permitted Overture URL can support draft enrichment even when the page parser cannot extract identity fields. A missing or inaccessible URL remains an exception; URLs are not silently replaced by another discovery source.
 
-The Overture-first ruleset is `overture-first-approval-v2.2`. It does not use Overture's place-existence confidence as a probability of business identity, field accuracy or funeral-director service. It does not apply the shared first-party website threshold used by other discovery adapters.
+The Overture-first ruleset is `overture-first-approval-v2.3`. It does not use Overture's place-existence confidence as a probability of business identity, field accuracy or funeral-director service. It does not apply the shared first-party website threshold used by other discovery adapters.
+
+When an Overture taxonomy conflicts with a funeral-director name, the workflow can resolve the classification from a reachable, robots-permitted first-party page with structured business data that matches the name, street, town and postcode. It records the source taxonomy, evidence URL and page digest in the audit trail. A same-operator listing at a separate address still needs branch review before this resolution can create a new listing.
 
 ## Deterministic Overture checks
 

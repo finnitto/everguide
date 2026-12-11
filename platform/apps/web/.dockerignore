@@ -1,5 +1,7 @@
 ﻿node_modules
 .next
+.npm
+.npm-cache
 .git
 .env
 .env.*

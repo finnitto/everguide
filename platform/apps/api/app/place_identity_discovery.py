@@ -17,6 +17,11 @@ MAX_PAGES = 8
 
 def council_sitemap_pages(root_url):
     """Find a bounded set of same-host burial pages in permitted sitemaps."""
+    return site_sitemap_pages(root_url, match_path=lambda path: re.search(r'cemeter|crematori|burial|bereave', path, re.I))
+
+
+def site_sitemap_pages(root_url, *, match_path):
+    """Return up to five same-host sitemap URLs selected by the caller."""
     parsed = urllib.parse.urlsplit(root_url)
     origin = f'https://{parsed.netloc}'
     try:
@@ -43,7 +48,7 @@ def council_sitemap_pages(root_url):
                     continue
                 if is_index:
                     pending.append(node.text.strip())
-                elif re.search(r'cemeter|crematori|burial|bereave', target.path, re.I):
+                elif match_path(target.path):
                     found.append(node.text.strip())
         return sorted(set(found), key=lambda u: (not bool(re.search(r'cemeter|crematori', urllib.parse.urlsplit(u).path, re.I)), len(u)))[:5]
     except Exception:
@@ -207,7 +212,8 @@ from app.celery_app import celery_app
 def discover_held_place_identities(run_id):
     from app.database import SessionLocal
     from app.models import AuditEvent, OvertureCandidate, OvertureImportRun
-    from app.overture_tasks import _overture_candidate_service_class
+    from app.overture_corrections import effective_overture_record
+    from app.overture_tasks import _normalised_assessment_row, _overture_candidate_service_class
     with SessionLocal() as db:
         run = db.get(OvertureImportRun, run_id)
         if not run or run.status != 'queued':
@@ -224,10 +230,20 @@ def discover_held_place_identities(run_id):
                 if not candidate or not place_identity_check_eligible(candidate, _overture_candidate_service_class(candidate)):
                     counts['skipped'] += 1
                 else:
-                    found = discover_council_place(candidate.candidate_name, candidate.postcode, address=(candidate.raw_data or {}).get("address"))
+                    corrections = candidate.approved_corrections
+                    observation_id = candidate.source_observation_id
+                    raw = effective_overture_record(candidate)
+                    row = _normalised_assessment_row(raw)
+                    found = discover_council_place(candidate.candidate_name, candidate.postcode,
+                                                   address=raw.get("address") or row.get("address_line_1"))
+                    db.refresh(candidate, with_for_update=True)
+                    if (candidate.approved_corrections != corrections or candidate.source_observation_id != observation_id
+                            or candidate.status == 'processing'):
+                        found = {'status': 'skipped', 'detail': 'Candidate changed during the council check.'}
                     evidence = dict(candidate.first_party_evidence or {})
-                    evidence['independent_place_identity'] = found
-                    candidate.first_party_evidence = evidence
+                    if found['status'] != 'skipped':
+                        evidence['independent_place_identity'] = found
+                        candidate.first_party_evidence = evidence
                     counts[found['status']] += 1
                     if found['status'] == 'matched':
                         assessment = dict(candidate.assessment or {})

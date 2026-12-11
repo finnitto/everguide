@@ -21,8 +21,9 @@ from app.candidate_quality import (
     normalise_text,
     normalise_postcode,
 )
+from app.matching import normalise_name
 
-RULESET_VERSION = "overture-first-approval-v2.2"
+RULESET_VERSION = "overture-first-approval-v2.3"
 KNOWN_LICENCES = {"CDLA-Permissive-2.0", "Apache-2.0", "CC0-1.0", "CC0"}
 
 
@@ -39,6 +40,49 @@ def _source_licences(sources: object) -> tuple[bool, list[str]]:
         return False, sorted({str(item.get("license") or "").strip() for item in sources if isinstance(item, dict) and item.get("license")})
     licences = sorted({str(item.get("license") or "").strip() for item in sources})
     return bool(licences) and all(item in KNOWN_LICENCES for item in licences), licences
+
+
+def resolve_overture_service_class(row, evidence=None, *, include_related=False):
+    """Resolve a taxonomy conflict with structured evidence for the same branch."""
+    taxonomy = str(row.get("taxonomy_primary") or "").lower()
+    service_class = classify_service(
+        name=row.get("name"), basic_category=row.get("basic_category"), taxonomy_primary=taxonomy,
+        website="", description=row.get("description", ""),
+        include_related=include_related,
+    )
+    if taxonomy not in OVERTURE_RELATED_TAXONOMIES:
+        return service_class, None
+    if not include_related and classify_service(name=row.get("name"), basic_category=row.get("basic_category"),
+            taxonomy_primary=taxonomy, website="", description=row.get("description", ""),
+            include_related=True) != "service_category_conflict":
+        return service_class, None
+    if include_related and service_class != "service_category_conflict":
+        return service_class, None
+    evidence = evidence or {}
+    identity = evidence.get("extracted_identity_evidence") or {}
+    postcode = normalise_postcode(row.get("postcode"))
+    name = normalise_name(row.get("name"))
+    if (evidence.get("verification_status") != "reachable" or evidence.get("robots_allowed") is not True
+            or not evidence.get("website_url") or not evidence.get("content_sha256")
+            or evidence.get("conflicting_identity_or_branch_evidence") or identity.get("branch_status")
+            or identity.get("source_type") not in {"schema_org_funeralhome", "schema_org_localbusiness"}
+            or identity.get("has_complete_branch_address") is not True
+            or not name or name != normalise_name(identity.get("name"))
+            or not is_valid_uk_postcode(row.get("postcode")) or postcode != normalise_postcode(identity.get("postcode"))
+            or not row.get("address_line_1") or normalise_text(row["address_line_1"]) != normalise_text(identity.get("street"))
+            or not row.get("town_city") or normalise_text(row["town_city"]) != normalise_text(identity.get("town"))
+            or classify_service(name=identity.get("name"), website="") != "funeral_director_candidate"):
+        return service_class, None
+    if any(OVERTURE_RELATED_TAXONOMIES[taxonomy] in item.get("categories", [])
+           and normalise_postcode(item.get("postcode")) == postcode
+           for item in evidence.get("related_business_evidence", [])):
+        return service_class, None
+    return "funeral_director_candidate", {
+        "original_taxonomy": taxonomy, "resolved_service_class": "funeral_director_candidate",
+        "source_url": evidence["website_url"], "content_sha256": evidence["content_sha256"],
+        "source_type": identity["source_type"], "name": identity["name"],
+        "street": identity["street"], "town": identity["town"], "postcode": identity["postcode"],
+    }
 
 
 def assess_overture_candidate(
@@ -58,15 +102,8 @@ def assess_overture_candidate(
     """Assess Overture integrity and explicit conflicts without requiring enrichment."""
     evidence = first_party_evidence or {}
     reasons: list[str] = []
-    service_class = classify_service(
-        name=row.get("name", ""),
-        basic_category=row.get("basic_category", ""),
-        taxonomy_primary=row.get("taxonomy_primary", ""),
-        # Overture website fields are contributor leads, not service classification evidence.
-        website="",
-        description=row.get("description", ""),
-        include_related=include_related or str(row.get("taxonomy_primary") or "").lower() in OVERTURE_RELATED_TAXONOMIES,
-    )
+    service_class, resolution = resolve_overture_service_class(row, evidence, include_related=(
+        include_related or str(row.get("taxonomy_primary") or "").lower() in OVERTURE_RELATED_TAXONOMIES))
     if service_class == "service_category_conflict":
         return _result(row, "exception_review", ["conflicting_service_category_evidence"], service_class, [], None)
     if service_class == "uncertain":
@@ -157,7 +194,10 @@ def assess_overture_candidate(
         confidence = float(row.get("confidence")) if row.get("confidence") not in (None, "") else None
     except (TypeError, ValueError):
         pass
-    return _result(row, outcome, reasons, service_class, licences, confidence)
+    result = _result(row, outcome, reasons, service_class, licences, confidence)
+    if resolution:
+        result["service_category_resolution"] = resolution
+    return result
 
 
 def _result(row, outcome, reasons, service_class, licences, confidence):
@@ -174,5 +214,5 @@ def _result(row, outcome, reasons, service_class, licences, confidence):
         "reasons": ";".join(reasons),
         "source_licences": ";".join(licences),
         "ruleset_version": RULESET_VERSION,
-        "supporting_evidence_policy": "optional_conflict_detection_only",
+        "supporting_evidence_policy": "optional_first_party_same_branch_corroboration",
     }

@@ -329,6 +329,54 @@ def _extract_same_site_search(decoded: str, checked_url: str):
     return None
 
 
+def _extract_place_correction_sections(decoded):
+    """Retain explicit address and operator facts from individual place entries."""
+    sections = re.finditer(
+        r'<button\b[^>]*class=["\'][^"\']*\baccordion-title\b[^"\']*["\'][^>]*>(.*?)</button\s*>\s*'
+        r'<div\b[^>]*class=["\'][^"\']*\baccordion-content\b[^"\']*["\'][^>]*>(.{0,6000}?)</div\s*>',
+        decoded, re.I | re.S,
+    )
+    entries = []
+    for section in sections:
+        name = html.unescape(re.sub(r'<[^>]+>', ' ', section[1])).strip()
+        if not re.search(r'\b(?:cemetery|crematorium|burial ground)\b', name, re.I):
+            continue
+        address = re.search(r'Address:\s*([^<]+)', section[2], re.I)
+        operator = re.search(r'(?:owned and maintained|operated|managed) by\s*<a\b[^>]*href=["\']([^"\']+)', section[2], re.I)
+        if address and operator:
+            entries.append({"name": name[:240], "address": html.unescape(address[1]).strip()[:320],
+                            "operator_url": html.unescape(operator[1])[:1000]})
+    return entries[:30]
+
+
+def _extract_structured_place_locations(decoded):
+    """Keep coordinates only when supplied on the same named address entity."""
+    entries = []
+    scripts = re.findall(r'<script\b[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script\s*>', decoded, re.I | re.S)
+    for script in scripts[:30]:
+        try:
+            payload = json.loads(html.unescape(script))
+        except ValueError:
+            continue
+        nodes = payload if isinstance(payload, list) else [payload]
+        for node in nodes[:60]:
+            if not isinstance(node, dict):
+                continue
+            graph = node.get('@graph')
+            for item in (graph[:100] if isinstance(graph, list) else [node]):
+                if not isinstance(item, dict) or not isinstance(item.get('name'), str):
+                    continue
+                if not re.search(r'\b(?:cemetery|crematorium|burial ground)\b', item['name'], re.I):
+                    continue
+                address, geo = item.get('address'), item.get('geo')
+                if not isinstance(address, dict) or not isinstance(geo, dict):
+                    continue
+                entries.append({"name": item['name'][:240], "url": item.get('url'),
+                    "street": address.get('streetAddress'), "town": address.get('addressLocality'),
+                    "postcode": address.get('postalCode'), "latitude": geo.get('latitude'), "longitude": geo.get('longitude')})
+    return entries[:30]
+
+
 def verify_candidate(url: str):
     max_redirects = int(getattr(settings, "website_max_redirects", DEFAULT_MAX_REDIRECTS))
     max_redirects = max(0, min(max_redirects, 5))
@@ -379,6 +427,7 @@ def verify_candidate(url: str):
                 return {"status": "redirect_requires_review", "final_url": current_url,
                         "http_status": code, "content_type": headers.get("Content-Type"),
                         "page_title": None, "robots_allowed": True, "content_sha256": None,
+                        "permanent_redirect_url": destination if code in (301, 308) else None,
                         "redirect_count": redirects_followed,
                         "detail": "Cross-domain redirect was not followed; manual review is required."}
             normalized_destination = urllib.parse.urldefrag(destination)[0]
@@ -428,6 +477,8 @@ def verify_candidate(url: str):
             "robots_http_status": robots_status, "robots_rules": "not_found" if robots_status in (404, 410) else "checked",
             "related_business_evidence": related_extracted,
             "place_identity_evidence": place_extracted,
+            "place_correction_sections": _extract_place_correction_sections(decoded),
+            "structured_place_locations": _extract_structured_place_locations(decoded),
             "place_links": _extract_place_links(decoded, current_url),
             "site_search": _extract_same_site_search(decoded, current_url),
             "redirect_count": redirects_followed,
