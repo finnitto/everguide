@@ -1,6 +1,53 @@
 from app.place_identity_discovery import discover_council_place, MAX_PAGES
 
 
+def test_private_crematorium_discovery_retains_only_a_point_inside_the_matched_site(monkeypatch):
+    import io
+    import json
+    import pytest
+    from app import overture_location_review as locations
+    from app.website_checks import _extract_crematorium_contact_addresses, _extract_crematorium_directory_links
+
+    root = 'https://example.gov.uk/'
+    directory = root + 'funerals'
+    operator = 'https://operator.example/venue/'
+    name = 'Exampleview Crematorium'
+    raw = {'name': name, 'latitude': 51.42, 'longitude': 0.42}
+    directory_html = '<h3>Crematoriums</h3><ul><li><a href="http://operator.example/venue/">Example View Crematorium and Cemetery</a></li></ul><h3>Other venues</h3>'
+    contact_html = '<p>Find Us</p><p>Example View Crematorium and Cemetery<br/>Gravesend Road<br/>Shorne<br/>Kent<br/>DA12 3JH</p>'
+    tags = {'amenity': 'crematorium', 'name': 'Example View Crematorium', 'website': operator,
+            'operator': 'Example Operator', 'addr:street': 'Gravesend Road', 'addr:city': 'Shorne', 'addr:postcode': 'DA12 3JH'}
+    ring = [(0.419, 51.419), (0.421, 51.419), (0.421, 51.421), (0.419, 51.421)]
+    elements = [{'type': 'node', 'id': n, 'lon': lon, 'lat': lat} for n, (lon, lat) in enumerate(ring, 1)]
+    elements.append({'type': 'way', 'id': 9, 'nodes': [1, 2, 3, 4, 1], 'tags': tags})
+
+    def map_response(url, timeout):
+        assert url.startswith('https://api.openstreetmap.org/api/0.6/map.json?bbox=')
+        response = io.BytesIO(json.dumps({'elements': elements}).encode())
+        response.geturl = lambda: url
+        return response
+
+    def verify(url):
+        return {'status': 'reachable', 'robots_allowed': True, 'final_url': url, 'content_sha256': 'digest',
+                'crematorium_directory_links': _extract_crematorium_directory_links(directory_html) if url == directory else [],
+                'crematorium_contact_addresses': _extract_crematorium_contact_addresses(contact_html) if url == operator else []}
+
+    monkeypatch.setattr(locations, 'urlopen', map_response)
+    monkeypatch.setattr(locations, 'verify_candidate', verify)
+    monkeypatch.setattr(locations, 'council_sitemap_pages', lambda _: [directory])
+    monkeypatch.setattr(locations, 'council_for_postcode', lambda _: {'name': 'Example Council', 'url': root})
+    monkeypatch.setattr(locations, '_postcode_directory', lambda *args, **kwargs: [{'postcode': 'DA12 3JH'}])
+    monkeypatch.setattr(locations, 'lookup_postcodes', lambda _: {'DA12 3JH': {'latitude': 51.42, 'longitude': 0.42, 'country': 'England'}})
+
+    values, evidence = locations._discover_verified_location(raw, name, '', '')
+    assert values == {'address_line_1': 'Gravesend Road', 'town_city': 'Shorne', 'postcode': 'DA12 3JH',
+                      'latitude': 51.42, 'longitude': 0.42, 'website': operator}
+    assert evidence['map_url'] == 'https://www.openstreetmap.org/way/9'
+    assert evidence['discovery'] == {'council': 'source_point', 'operator': 'council_venue_link'}
+    with pytest.raises(ValueError, match='No council-linked operator'):
+        locations._discover_verified_location({**raw, 'longitude': 0.425}, name, '', '')
+
+
 def test_council_operated_evidence_requires_current_listing_and_correlated_address(monkeypatch):
     from types import SimpleNamespace
     from app import council_cemetery_evidence as evidence

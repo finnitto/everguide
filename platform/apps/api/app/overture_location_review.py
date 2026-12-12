@@ -2,6 +2,7 @@
 import json
 import math
 import re
+from collections import deque
 from urllib.parse import unquote, urlencode, urlsplit
 from urllib.request import urlopen
 
@@ -94,6 +95,8 @@ def _postcode_directory(path, **params):
 
 
 def _discover_council(raw, name):
+    from app.overture_tasks import _overture_coordinate
+
     postcode = raw.get("postcode")
     if is_valid_uk_postcode(postcode):
         council = council_for_postcode(postcode)
@@ -103,7 +106,10 @@ def _discover_council(raw, name):
     # point and address, which may identify an entirely different town.
     locality = name.partition(",")[2].strip() or str(raw.get("town_city") or raw.get("locality") or "").strip()
     if not locality:
-        raise ValueError("No unambiguous source postcode or locality for council discovery")
+        point = _overture_coordinate(raw)
+        if not point:
+            raise ValueError("No postcode, locality or source point for council discovery")
+        return _nearby_council(*point), "source_point"
     expected = normalise_identity_name(locality)
     places = [item for item in _postcode_directory("places", q=locality[:100], limit=10)
               if normalise_identity_name(item.get("name_1")) == expected and item.get("country") == "England"
@@ -111,7 +117,11 @@ def _discover_council(raw, name):
     if len(places) != 1:
         raise ValueError("The named locality did not resolve to one settlement in England")
     point = places[0]
-    nearby = _postcode_directory("postcodes", lon=point["longitude"], lat=point["latitude"], limit=3, radius=1000)
+    return _nearby_council(point["longitude"], point["latitude"]), "named_locality"
+
+
+def _nearby_council(longitude, latitude):
+    nearby = _postcode_directory("postcodes", lon=longitude, lat=latitude, limit=3, radius=1000)
     authorities = {}
     for item in nearby[:3]:
         if not is_valid_uk_postcode(item.get("postcode")):
@@ -120,12 +130,14 @@ def _discover_council(raw, name):
         if council:
             authorities[_host(council["url"])] = council
     if len(authorities) != 1:
-        raise ValueError("GOV.UK did not identify one authority for the named locality")
-    return next(iter(authorities.values())), "named_locality"
+        raise ValueError("GOV.UK did not identify one authority near the discovery point")
+    return next(iter(authorities.values()))
 
 
 def _council_sections(page, name):
-    return [entry for entry in page.get("place_correction_sections", []) if _same_place(name, entry["name"])]
+    entries = page.get("place_correction_sections", [])
+    matches = [entry for entry in entries if _same_place(name, entry["name"])]
+    return matches or [entry for entry in page.get("crematorium_directory_links", []) if _same_place(name, entry["name"])]
 
 
 def _discover_council_page(root, name):
@@ -133,15 +145,22 @@ def _discover_council_page(root, name):
     if _council_sections(root_page, name):
         return root_page
     links = [item["url"] for item in root_page.get("place_links", []) if _host(item.get("url")) == _host(root)]
-    for url in list(dict.fromkeys(council_sitemap_pages(root) + links))[:7]:
-        if url == root:
+    queue = deque(council_sitemap_pages(root) + links)
+    seen = {root}
+    while queue and len(seen) < 10:
+        url = queue.popleft()
+        if url in seen or _host(url) != _host(root):
             continue
+        seen.add(url)
         try:
             page = _verified_page(url)
         except (ValueError, OSError):
             continue
         if _council_sections(page, name):
             return page
+        for link in page.get("place_links", [])[:8]:
+            if re.search(r'\bcremation|crematori', link.get("name", ""), re.I):
+                queue.appendleft(link["url"])
     raise ValueError("No official council page identified the venue and its operator")
 
 
@@ -162,7 +181,43 @@ def _operator_leads(operator_root, name):
     return list(dict.fromkeys(leads))[:3]
 
 
-def _verify_location(name, council_url, operator_url, *, council=None):
+def _mapped_crematorium(raw, name, operator_url, place):
+    """Corroborate an existing Overture pin with an independently mapped venue boundary."""
+    from app.overture_tasks import _overture_coordinate, _point_in_ring
+
+    point = _overture_coordinate(raw)
+    if not point:
+        raise ValueError("No existing map point to corroborate")
+    lon, lat = point
+    bbox = ','.join(f'{coordinate:.6f}' for coordinate in (lon - .006, lat - .004, lon + .006, lat + .004))
+    with urlopen(f'https://api.openstreetmap.org/api/0.6/map.json?bbox={bbox}', timeout=15) as response:
+        if _host(response.geturl()) != 'api.openstreetmap.org':
+            raise ValueError("Unexpected map service redirect")
+        body = response.read(2_000_001)
+    if len(body) > 2_000_000:
+        raise ValueError("Map response too large")
+    elements = json.loads(body).get('elements', [])
+    nodes = {item['id']: (item['lon'], item['lat']) for item in elements if item['type'] == 'node'}
+    matches = []
+    for item in elements:
+        tags = item.get('tags', {})
+        if (item['type'] != 'way' or tags.get('amenity') != 'crematorium' or not _same_place(name, tags.get('name'))
+                or _host(tags.get('website')) != _host(operator_url) or not tags.get('operator')
+                or normalise_postcode(tags.get('addr:postcode')) != normalise_postcode(place['postcode'])
+                or normalise_identity_name(tags.get('addr:city')) != normalise_identity_name(place['town'])
+                or normalise_identity_name(tags.get('addr:street')) != normalise_identity_name(place['street'])):
+            continue
+        ring = item.get('nodes', [])
+        if len(ring) >= 4 and ring[0] == ring[-1] and all(node in nodes for node in ring) and _point_in_ring(lon, lat, [nodes[node] for node in ring]):
+            matches.append(item)
+    if len(matches) != 1:
+        raise ValueError("The source point was not inside one independently mapped, matching crematorium")
+    match = matches[0]
+    return {'latitude': lat, 'longitude': lon}, {'map_url': f'https://www.openstreetmap.org/way/{match["id"]}',
+        'map_operator': match['tags']['operator'], 'map_source': 'OpenStreetMap contributors', 'map_match': 'source_point_inside_site'}
+
+
+def _verify_location(name, council_url, operator_url, *, council=None, raw=None):
     council_host = _host(council_url)
     if not council_host.endswith(".gov.uk"):
         raise ValueError("Council evidence requires an official HTTPS council page")
@@ -184,6 +239,13 @@ def _verify_location(name, council_url, operator_url, *, council=None):
         raise ValueError("Operator evidence could not be verified")
     locations = [item for item in operator.get("structured_place_locations", []) if _same_place(name, item["name"])
                  and _host(item.get("url")) == _host(operator.get("final_url"))]
+    map_evidence = {}
+    if not section['address']:
+        contacts = [item for item in operator.get('crematorium_contact_addresses', []) if _same_place(name, item['name'])]
+        if len(contacts) != 1:
+            raise ValueError("Operator did not identify one venue contact address")
+        point, map_evidence = _mapped_crematorium(raw or {}, name, operator['final_url'], contacts[0])
+        locations = [{**contacts[0], **point}]
     if len(locations) != 1:
         raise ValueError("Operator page did not identify one matching place with a structured point")
     place = locations[0]
@@ -192,8 +254,8 @@ def _verify_location(name, council_url, operator_url, *, council=None):
     compact = normalise_postcode(postcode)
     parts = [normalise_identity_name(part) for part in section["address"].split(",")]
     if (not street or len(street) > 240 or not town or len(town) > 120 or not is_valid_uk_postcode(postcode)
-            or parts[:2] != [normalise_identity_name(street), normalise_identity_name(town)]
-            or not compact or normalise_postcode(section["address"].split(",")[-1]) != compact):
+            or (section['address'] and (parts[:2] != [normalise_identity_name(street), normalise_identity_name(town)]
+                or normalise_postcode(section["address"].split(",")[-1]) != compact))):
         raise ValueError("Council and operator did not corroborate the same complete address")
     latitude, longitude = float(place["latitude"]), float(place["longitude"])
     if not (math.isfinite(latitude) and math.isfinite(longitude) and -90 <= latitude <= 90 and -180 <= longitude <= 180):
@@ -204,11 +266,13 @@ def _verify_location(name, council_url, operator_url, *, council=None):
         raise ValueError("GOV.UK did not confirm the council for the corrected postcode")
     values = {"address_line_1": street, "town_city": town, "postcode": postcode,
               "latitude": latitude, "longitude": longitude}
-    if postcode_location_reason(values, lookup_postcodes([postcode]).get(postcode)):
+    if postcode_location_reason(values, lookup_postcodes([postcode]).get(postcode), max_distance_km=0.5 if map_evidence else 5):
         raise ValueError("Operator point failed the corrected postcode location check")
+    if map_evidence:
+        values['website'] = operator['final_url']
     return values, {"council_url": council["final_url"], "council_digest": council["content_sha256"],
                     "operator_url": operator["final_url"], "operator_digest": operator["content_sha256"],
-                    "operator_lead": operator_url, "authority": authority["name"], "matched_name": place["name"]}
+                    "operator_lead": operator_url, "authority": authority["name"], "matched_name": place["name"], **map_evidence}
 
 
 def _discover_verified_location(raw, name, council_url, operator_url):
@@ -223,13 +287,14 @@ def _discover_verified_location(raw, name, council_url, operator_url):
     sections = _council_sections(council, name)
     if len(sections) != 1:
         raise ValueError("Council page did not identify one matching place and its operator")
-    leads = [operator_url] if operator_url else _operator_leads(sections[0]["operator_url"], name)
+    direct_link = not sections[0]['address']
+    leads = [operator_url] if operator_url else ([sections[0]['operator_url']] if direct_link else _operator_leads(sections[0]["operator_url"], name))
     if not operator_url:
-        discovery["operator"] = "council_linked_operator_sitemap"
+        discovery["operator"] = "council_venue_link" if direct_link else "council_linked_operator_sitemap"
     results = []
     for lead in leads:
         try:
-            results.append(_verify_location(name, council_url, lead, council=council))
+            results.append(_verify_location(name, council_url, lead, council=council, raw=raw))
         except (TypeError, ValueError, OSError):
             continue
     if not results:

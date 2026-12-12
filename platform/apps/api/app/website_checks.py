@@ -307,7 +307,7 @@ def _extract_place_links(decoded: str, checked_url: str) -> list[dict]:
     links = []
     for href, label in re.findall(r'<a\b[^>]*href=["\']([^"\']+)["\'][^>]*>(.*?)</a\s*>', decoded, re.I | re.S):
         label = re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', label))).strip()
-        if not re.search(r'\b(?:cemeter(?:y|ies)|crematori(?:um|a)|burial(?: grounds?)?|bereavement)\b', label, re.I):
+        if not re.search(r'\b(?:cemeter(?:y|ies)|crematori(?:um|a)|cremations?|burial(?: grounds?)?|bereavement)\b', label, re.I):
             continue
         url = urllib.parse.urldefrag(urllib.parse.urljoin(checked_url, html.unescape(href)))[0]
         parsed = urllib.parse.urlsplit(url)
@@ -384,6 +384,27 @@ def _extract_structured_place_locations(decoded):
                     "street": address.get('streetAddress'), "town": address.get('addressLocality'),
                     "postcode": address.get('postalCode'), "latitude": geo.get('latitude'), "longitude": geo.get('longitude')})
     return entries[:30]
+
+
+def _extract_crematorium_directory_links(decoded):
+    """Extract the direct venue links from a council's crematorium section."""
+    section = re.search(r'<h[2-4]\b[^>]*>\s*(?:local\s+)?(?:crematoria|crematoriums)\s*</h[2-4]>(.*?)(?=<h[1-4]\b|\Z)', decoded, re.I | re.S)
+    if not section:
+        return []
+    return [{"name": html.unescape(re.sub(r'<[^>]+>', ' ', label)).strip()[:240],
+             "operator_url": re.sub(r'^http://', 'https://', html.unescape(url), flags=re.I), "address": ""}
+            for url, label in re.findall(r'<a\b[^>]*href=["\'](https?://[^"\']+)["\'][^>]*>(.*?)</a\s*>', section[1][:6000], re.I | re.S)[:20]]
+
+
+def _extract_crematorium_contact_addresses(decoded):
+    """Read a venue address from its own labelled contact block."""
+    results = []
+    for block in re.findall(r'<p\b[^>]*>\s*(?:Find Us|Address)\s*</p>\s*<p\b[^>]*>(.{1,1000}?)</p>', decoded, re.I | re.S)[:10]:
+        lines = [html.unescape(re.sub(r'<[^>]+>', '', line)).strip() for line in re.split(r'<br\s*/?>', block, flags=re.I)]
+        if (len(lines) >= 4 and re.search(r'\bcrematorium\b', lines[0], re.I)
+                and re.fullmatch(r'[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}', lines[-1], re.I)):
+            results.append(dict(name=lines[0], street=lines[1], town=lines[2], postcode=lines[-1]))
+    return results
 
 
 def verify_candidate(url: str, *, read_cemetery_document=False):
@@ -493,6 +514,8 @@ def verify_candidate(url: str, *, read_cemetery_document=False):
             "place_identity_evidence": place_extracted,
             "council_operated_cemetery_entries": active_cemetery_entries(decoded, _extract_place_page_evidence),
             "place_correction_sections": _extract_place_correction_sections(decoded),
+            "crematorium_directory_links": _extract_crematorium_directory_links(decoded),
+            "crematorium_contact_addresses": _extract_crematorium_contact_addresses(decoded),
             "structured_place_locations": _extract_structured_place_locations(decoded),
             "place_links": _extract_place_links(decoded, current_url),
             "site_search": _extract_same_site_search(decoded, current_url),

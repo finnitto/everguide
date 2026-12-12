@@ -47,6 +47,8 @@ The stack uses Next.js, FastAPI/SQLAlchemy, Celery/Redis and PostgreSQL/PostGIS.
 
 The authenticated `POST /api/v1/overture/candidates/{candidate_id}/verify-place-location` queues a bounded Celery job. Omit the request body to discover both sources. Optional `council_url` and `operator_url` values can narrow the search. The worker checks duplicate candidates and branches before discovery and checks the verified address again before saving. Inspect the job result for the hold reason and the candidate audit trail for a saved correction.
 
+For a crematorium without a source postcode or locality, the existing source point can identify the council when nearby postcodes resolve to one authority. When the council links directly to the venue, the worker can use the operator's contact address and corroborate the original point against a matching OpenStreetMap venue boundary. The map must agree on name, address and operator website. The worker retains the Overture point and records the map feature and attribution with its evidence.
+
 Application defaults and runtime overrides are different: inspect the target environment rather than infer enabled jobs from source. The local preview is not production. Before switching processing between laptop and hosted databases, use the guarded draft handoff; never replace a hosted database with a laptop copy because it may contain provider claims and user data.
 
 See [product requirements](PRODUCT-REQUIREMENTS.md), [workflow diagrams](WORKFLOWS.md), [deployment notes](../RENDER_DEPLOYMENT.md), [release history](../CHANGELOG.md) and [repository file catalogue](REPOSITORY-FILES.md).
