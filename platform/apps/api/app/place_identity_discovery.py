@@ -20,7 +20,7 @@ def council_sitemap_pages(root_url):
     return site_sitemap_pages(root_url, match_path=lambda path: re.search(r'cemeter|crematori|burial|bereave', path, re.I))
 
 
-def site_sitemap_pages(root_url, *, match_path):
+def site_sitemap_pages(root_url, *, match_path, priority=None):
     """Return up to five same-host sitemap URLs selected by the caller."""
     parsed = urllib.parse.urlsplit(root_url)
     origin = f'https://{parsed.netloc}'
@@ -50,7 +50,10 @@ def site_sitemap_pages(root_url, *, match_path):
                     pending.append(node.text.strip())
                 elif match_path(target.path):
                     found.append(node.text.strip())
-        return sorted(set(found), key=lambda u: (not bool(re.search(r'cemeter|crematori', urllib.parse.urlsplit(u).path, re.I)), len(u)))[:5]
+        return sorted(set(found), key=lambda u: (
+            not priority(u) if priority else False,
+            not bool(re.search(r'cemeter|crematori', urllib.parse.urlsplit(u).path, re.I)), len(u), u
+        ))[:5]
     except Exception:
         return []
 
@@ -156,7 +159,7 @@ def _municipal_match(name, postcode, address, active, candidates, result):
             'match_method': 'council_name_street_and_postcode' if postcodes else 'council_name_and_street'}
 
 
-def discover_council_place(name, postcode, *, address=None, lookup=council_for_postcode, verifier=verify_candidate,
+def discover_council_place(name, postcode, *, address=None, service_class=None, lookup=council_for_postcode, verifier=verify_candidate,
                            sitemap_lookup=council_sitemap_pages, document_verifier=_read_cemetery_document):
     """Match a distinctive name plus a corroborating postcode or same-entry street."""
     result = {'status': 'unconfirmed', 'checked_at': datetime.now(timezone.utc).isoformat(), 'authority_lookup': GOV_AUTHORITY_API, 'pages_checked': 0}
@@ -167,6 +170,10 @@ def discover_council_place(name, postcode, *, address=None, lookup=council_for_p
             return result
         result['authority'] = council['name']
         queue = deque([(council['url'], 0)])
+        if service_class:
+            slug = re.sub(r'[^a-z0-9]+', '-', str(name).lower()).strip('-')
+            if slug and len(slug) <= 100:
+                queue.append((urllib.parse.urljoin(council['url'], slug), 1))
         seen = set()
         documents = []
         active = None
@@ -187,6 +194,18 @@ def discover_council_place(name, postcode, *, address=None, lookup=council_for_p
                 continue
             reachable += 1
             result['pages_reachable'] = reachable
+            if service_class == "crematorium":
+                from app.overture_service_evidence import named_branch_proof
+
+                # A named council venue page can establish the service and
+                # address directly. Keep external redirects out of this path.
+                page_host = urllib.parse.urlsplit(page.get("final_url") or "").hostname
+                if page_host == urllib.parse.urlsplit(council["url"]).hostname:
+                    proof = named_branch_proof({"name": name, "postcode": postcode, "address_line_1": address},
+                                               service_class, page)
+                    if proof:
+                        return {**result, "status": "matched", "source": "council_venue",
+                                "source_url": proof["source_url"], "service_branch_evidence": proof}
             municipal = [entry for entry in page.get('council_operated_cemetery_entries', [])
                          if _place_name_key(entry['name']) == _place_name_key(name)]
             if municipal and page.get('content_sha256') and page.get('final_url'):
@@ -207,7 +226,18 @@ def discover_council_place(name, postcode, *, address=None, lookup=council_for_p
                                         'match_method': method, 'content_sha256': page.get('content_sha256')}
             if depth < 2:
                 if depth == 0:
-                    for target in sitemap_lookup(council['url']):
+                    # Prefer a candidate-specific location page to generic
+                    # burial directories when the council publishes a sitemap.
+                    if sitemap_lookup is council_sitemap_pages:
+                        key = _place_name_key(name)
+                        sitemap_targets = site_sitemap_pages(
+                            council['url'],
+                            match_path=lambda path: re.search(r'cemeter|crematori|burial|bereave', path, re.I),
+                            priority=lambda url: bool(key and key in _place_name_key(urllib.parse.urlsplit(url).path)),
+                        )
+                    else:
+                        sitemap_targets = sitemap_lookup(council['url'])
+                    for target in sitemap_targets:
                         parsed_target = urllib.parse.urlsplit(target)
                         if parsed_target.scheme == 'https' and parsed_target.hostname == urllib.parse.urlsplit(council['url']).hostname:
                             if _register_document(target):
@@ -260,15 +290,41 @@ def place_identity_check_eligible(candidate, service_class):
     """Allow identity discovery before or after the first publication decision."""
     if not candidate or candidate.outcome not in {'exception_review', 'enrichment_approved'}:
         return False
-    if service_class not in {'cemetery', 'crematorium'} or not is_valid_uk_postcode(candidate.postcode):
+    from app.overture_service_evidence import SPECIALIST_CLASSES, VENUE_CLASSES
+
+    if service_class not in VENUE_CLASSES | SPECIALIST_CLASSES or not is_valid_uk_postcode(candidate.postcode):
         return False
     evidence = candidate.first_party_evidence or {}
-    if (evidence.get('independent_place_identity') or {}).get('status') == 'matched':
+    if evidence.get('service_branch_evidence') or (evidence.get('independent_place_identity') or {}).get('status') == 'matched':
         return False
     gate = (candidate.assessment or {}).get('publication_gate') or {}
     if gate.get('checked_at'):
-        return 'place_identity_not_independently_confirmed' in (gate.get('reasons') or [])
+        return bool(set(gate.get('reasons') or []) & {
+            'place_identity_not_independently_confirmed', 'specialist_service_and_branch_not_confirmed',
+        })
     return True
+
+
+def discover_candidate_service_identity(raw, row, service_class, *, operator_lead=None):
+    """Use existing source URLs and bounded council discovery for unresolved venues."""
+    from app.overture_service_evidence import VENUE_CLASSES
+    from app.overture_tasks import _verify_overture_supplied_sites
+
+    search_record = raw
+    if service_class == "crematorium" and operator_lead:
+        # The directory link supplies a place to look. Proof still requires a
+        # robots-verified operator page with the candidate's own address.
+        from app.overture_tasks import _overture_website_urls
+
+        search_record = {**raw, "website": operator_lead, "websites_json": _overture_website_urls(raw)}
+    _, site, _, _, _ = _verify_overture_supplied_sites(search_record, service_class)
+    if proof := site.get("service_branch_evidence"):
+        return {"status": "matched", "source": "first_party_branch", "source_url": proof["source_url"],
+                "service_branch_evidence": proof}
+    if service_class in VENUE_CLASSES:
+        return discover_council_place(row["name"], row.get("postcode"), address=row.get("address_line_1"),
+                                      service_class=service_class)
+    return {"status": "unconfirmed", "detail": "No verified service and matching branch address found."}
 
 
 from app.celery_app import celery_app
@@ -302,8 +358,7 @@ def discover_held_place_identities(run_id):
                     observation_id = candidate.source_observation_id
                     raw = effective_overture_record(candidate)
                     row = _normalised_assessment_row(raw)
-                    found = discover_council_place(candidate.candidate_name, candidate.postcode,
-                                                   address=raw.get("address") or row.get("address_line_1"))
+                    found = discover_candidate_service_identity(raw, row, _overture_candidate_service_class(candidate))
                     db.refresh(candidate, with_for_update=True)
                     if (candidate.approved_corrections != corrections or candidate.source_observation_id != observation_id
                             or candidate.status == 'processing' or candidate.outcome == 'auto_approved_published'
@@ -311,7 +366,14 @@ def discover_held_place_identities(run_id):
                         found = {'status': 'skipped', 'detail': 'Candidate changed during the council check.'}
                     evidence = dict(candidate.first_party_evidence or {})
                     if found['status'] != 'skipped':
-                        evidence['independent_place_identity'] = found
+                        if found.get('service_branch_evidence'):
+                            evidence['service_branch_evidence'] = found['service_branch_evidence']
+                            evidence.pop('service_identity_last_check', None)
+                        else:
+                            if found['status'] == 'matched':
+                                evidence['independent_place_identity'] = found
+                            else:
+                                evidence['service_identity_last_check'] = found
                         candidate.first_party_evidence = evidence
                     counts[found['status']] += 1
                     if found['status'] == 'matched':

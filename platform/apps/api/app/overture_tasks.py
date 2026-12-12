@@ -23,7 +23,7 @@ from collections import Counter
 from difflib import SequenceMatcher
 from datetime import datetime, timezone, timedelta
 
-from sqlalchemy import func, text
+from sqlalchemy import func, or_, text
 from sqlalchemy.orm import object_session
 
 from app.celery_app import celery_app
@@ -555,6 +555,31 @@ def _existing_provider_match(db, row, candidate=None, *, verified_website=False,
         evidence = candidate.first_party_evidence
     service_class, resolution = resolve_overture_service_class(row, evidence, include_related=_uses_related_classification(candidate))
     provider_type = OVERTURE_IMPORT_SERVICE_TYPES.get(service_class)
+    from app.council_venues import COUNCIL_VENUE_SOURCE, VENUE_TYPES, venue_name_key
+
+    if provider_type in VENUE_TYPES and (council_key := venue_name_key(row.get("name"))):
+        coordinate = _overture_coordinate(row)
+        same_place = [func.upper(func.replace(Branch.postcode, " ", "")) == postcode_key] if postcode_key else []
+        town = str(row.get("town_city") or "").strip().lower()
+        if town:
+            same_place.append(func.lower(Branch.town_city) == town)
+        if coordinate:
+            same_place.append(Branch.latitude.between(coordinate[1] - 0.004, coordinate[1] + 0.004))
+        if same_place:
+            council_branches = db.query(Branch).join(SourceObservation, SourceObservation.branch_id == Branch.id).filter(
+                SourceObservation.source_type == COUNCIL_VENUE_SOURCE, SourceObservation.review_status == "accepted",
+                or_(*same_place),
+            )
+            for branch in council_branches:
+                if venue_name_key(branch.branch_name) != council_key:
+                    continue
+                distance = _overture_coordinate_distance_metres(
+                    coordinate, _overture_coordinate({"longitude": branch.longitude, "latitude": branch.latitude})
+                )
+                if ((postcode_key and normalise_postcode(branch.postcode) == postcode_key)
+                        or (town and branch.town_city.lower() == town)
+                        or (distance is not None and distance <= 250)):
+                    return True, None
     providers = db.query(Provider)
     if provider_type:
         providers = providers.filter(Provider.provider_type == provider_type)
@@ -861,12 +886,16 @@ def _overture_website_urls(raw):
     return normalized[:10]
 
 
-def _verify_overture_supplied_sites(raw):
+def _verify_overture_supplied_sites(raw, service_class=None):
     """Check only Overture-supplied sites; never search other sources for a replacement."""
+    from app.overture_service_evidence import SPECIALIST_CLASSES, VENUE_CLASSES, named_branch_proof
+
     urls = _overture_website_urls(raw)
     attempts = []
     first_party_urls = [url for url in urls if not _is_non_first_party_url(url)]
     fallback = None
+    service_pages = {}
+    proof_row = _normalised_assessment_row(raw) if service_class in VENUE_CLASSES | SPECIALIST_CLASSES else None
     for url in first_party_urls:
         try:
             result = verify_candidate(url)
@@ -889,9 +918,25 @@ def _verify_overture_supplied_sites(raw):
             "detail": str((result or {}).get("detail") or "")[:400],
         }
         attempts.append(attempt)
-        if (result or {}).get("status") == "reachable" and (result or {}).get("robots_allowed") is True and matches:
+        reachable = result.get("status") == "reachable" and result.get("robots_allowed") is True
+        proof = None
+        if reachable and proof_row:
+            final_url = result.get("final_url") or url
+            service_page = service_pages.get(url) or result
+            checked_host = (urllib.parse.urlsplit(final_url).hostname or "").removeprefix("www.")
+            service_host = (urllib.parse.urlsplit(service_page.get("final_url") or final_url).hostname or "").removeprefix("www.")
+            if checked_host == service_host and not _is_non_first_party_url(final_url):
+                proof = named_branch_proof(proof_row, service_class, result, service_page)
+            if not proof:
+                for target in result.get("contact_links") or []:
+                    if target not in first_party_urls and len(first_party_urls) < len(urls) + 3:
+                        first_party_urls.append(target)
+                        service_pages[target] = service_page
+        if proof:
+            result["service_branch_evidence"] = proof
+        if reachable and (proof or (matches and service_class not in SPECIALIST_CLASSES)):
             result["overture_url_attempts"] = attempts
-            return (result.get("final_url") or url), result, extracted, True, attempts
+            return (result.get("final_url") or url), result, extracted, matches, attempts
         if fallback is None and (result or {}).get("status") == "reachable":
             fallback = (result.get("final_url") or url, result, extracted)
         if (result or {}).get("status") == "reachable" and (result or {}).get("robots_allowed") is True:
@@ -918,7 +963,7 @@ def _preserved_candidate_evidence(previous):
     """
     return {key: previous[key] for key in (
         "independent_place_identity", "pricing_enrichment", "enrichment_approval",
-        "evidence_backed_corrections",
+        "evidence_backed_corrections", "council_draft_repair",
     ) if key in previous}
 
 
@@ -1303,7 +1348,7 @@ def process_overture_candidates(self, run_id: int | None = None, limit: int = 20
                 overture_urls = _overture_website_urls(raw)
                 discovery_url = overture_urls[0] if overture_urls else None
                 verified_url, verification, extracted, site_identity_matches, url_attempts = (
-                    _verify_overture_supplied_sites(raw)
+                    _verify_overture_supplied_sites(raw, classification.get("service_class"))
                 )
                 site_is_reachable = bool(
                     verified_url and verification.get("status") == "reachable"
@@ -1350,6 +1395,7 @@ def process_overture_candidates(self, run_id: int | None = None, limit: int = 20
                     "robots_rules": (verification or {}).get("robots_rules"),
                     "related_business_evidence": (verification or {}).get("related_business_evidence", []),
                     "content_sha256": (verification or {}).get("content_sha256"),
+                    "service_branch_evidence": (verification or {}).get("service_branch_evidence"),
                     "overture_url_attempts": url_attempts,
                     "extracted_identity_evidence": ({k: extracted.get(k) for k in (
                         "name", "street", "town", "postcode", "telephone", "email", "website",

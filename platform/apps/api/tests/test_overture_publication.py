@@ -2,7 +2,33 @@ import io
 from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
 
+from app.overture_corrections import effective_overture_record, location_fingerprint, relocation_review_matches, verified_location
 from app.overture_publication import lookup_postcodes, postcode_location_reason, publish_eligible_draft, publication_retry_due
+
+
+def test_relocation_review_is_bound_to_verified_evidence():
+    location = {"source_observation_id": 14, "values": {"postcode": "KT22 0AG", "latitude": 51.302386}}
+    candidate = SimpleNamespace(source_observation_id=14, approved_corrections={
+        "automatic_location": location,
+        "relocation_review": {"location_fingerprint": location_fingerprint(location)},
+    })
+    assert relocation_review_matches(candidate, verified_location(candidate))
+
+    candidate.approved_corrections["automatic_location"] = {**location, "values": {"postcode": "KT22 0AJ"}}
+    assert not relocation_review_matches(candidate, verified_location(candidate))
+    candidate.source_observation_id = 15
+    assert not relocation_review_matches(candidate, verified_location(candidate))
+
+
+def test_council_draft_website_is_bound_to_source_observation():
+    candidate = SimpleNamespace(source_observation_id=14, raw_data={"website": "https://original.example"},
+                                first_party_evidence={"council_draft_repair": {
+                                    "source_observation_id": 14, "website": "https://council.example",
+                                }})
+    assert effective_overture_record(candidate)["website"] == "https://council.example"
+    assert candidate.raw_data["website"] == "https://original.example"
+    candidate.source_observation_id = 15
+    assert effective_overture_record(candidate)["website"] == "https://original.example"
 
 
 def test_postcode_location_checks_distance_and_country():

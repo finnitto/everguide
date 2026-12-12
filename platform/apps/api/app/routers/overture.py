@@ -8,8 +8,10 @@ from sqlalchemy import func, distinct, text, or_, and_, exists, not_, String, ca
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.config import settings
-from app.overture_corrections import effective_overture_record, verified_location
-from app.overture_location_review import location_duplicate_matches, verify_overture_place_location
+from app.overture_corrections import (council_draft_repair, effective_overture_record, location_fingerprint,
+                                      relocation_review_matches, verified_location)
+from app.overture_location_review import (cemetery_boundary, duplicate_recommendation, location_duplicate_matches,
+                                          verify_overture_place_location)
 from app.models import OvertureCandidate, OvertureImportRun, Provider, Branch, AuditEvent, CandidateReviewArchive
 from app.overture_approval import assess_overture_candidate
 from app.overture_publication import lookup_postcodes, postcode_location_reason, publication_retry_due
@@ -21,12 +23,12 @@ from app.pricing_enrichment import (
 )
 from app.overture_tasks import (
     process_overture_candidates, _is_non_first_party_url, _normalised_assessment_row,
-    _overture_website_urls,
+    _overture_website_urls, _overture_coordinate,
     _overture_identity_collision_flags, _existing_provider_match,
     publish_overture_drafts, _core_overture_candidate, _overture_candidate_service_class,
 )
 from app.candidate_quality import OVERTURE_IMPORT_SERVICE_TYPES, normalise_identity_name, is_valid_uk_postcode, normalise_postcode, website_domain
-from app.place_identity_discovery import _street_key
+from app.place_identity_discovery import _street_key, discover_council_place
 from app.overture_feed import poll_latest_overture_release
 from app.identity_review_auth import require_identity_reviewer
 from app.service_categories import pilot_category_name_supported, OVERTURE_RELATED_TAXONOMIES
@@ -72,6 +74,15 @@ class CandidateCorrectionPayload(BaseModel):
 class PlaceLocationEvidencePayload(BaseModel):
     council_url: HttpUrl | None = None
     operator_url: HttpUrl | None = None
+
+
+class RelocationReviewPayload(BaseModel):
+    expected_revision: int = Field(ge=1)
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=1000)]
+
+
+class CemeteryDraftRepairPayload(BaseModel):
+    map_way_id: int = Field(gt=0)
 
 
 class CandidateArchivePayload(BaseModel):
@@ -173,6 +184,8 @@ def _website_only_exception(candidate):
 
 
 def _publication_decisions(db, candidates, postcodes):
+    from app.overture_service_evidence import SPECIALIST_CLASSES, VENUE_CLASSES, branch_proof_matches
+
     items = []
     for candidate in candidates:
         raw = effective_overture_record(candidate)
@@ -200,20 +213,26 @@ def _publication_decisions(db, candidates, postcodes):
             matches = location_duplicate_matches(db, candidate, values=location["values"])
             if any(matches.values()):
                 reasons.append("verified_location_duplicate_requires_review")
-            if location.get("requires_publication_review"):
+            if location.get("requires_publication_review") and not relocation_review_matches(candidate, location):
                 reasons.append("material_verified_location_change_requires_review")
         if (candidate.assessment or {}).get("duplicate_review"):
             reasons.append("reviewed_duplicate_or_location_conflict")
         if not _core_overture_candidate(candidate):
             reasons.append("registration_only_service")
+        service_class = assessment.get("service_class")
+        proof = evidence.get("service_branch_evidence")
+        proved_branch = branch_proof_matches(proof, row, service_class)
         if (settings.new_listing_workflow_enabled
-                and assessment.get("service_class") in {"cemetery", "crematorium"}
+                and service_class in VENUE_CLASSES and not proved_branch
                 and evidence.get("identity_evidence_status") != "matched"
                 and (evidence.get("independent_place_identity") or {}).get("status") != "matched"):
             # A valid nearby postcode does not prove that a burial ground's
             # name and address refer to the same place. Require named,
             # first-party corroboration until stronger operator checks exist.
             reasons.append("place_identity_not_independently_confirmed")
+        if (settings.new_listing_workflow_enabled and service_class in SPECIALIST_CLASSES
+                and candidate.outcome != "auto_approved_published" and not proved_branch):
+            reasons.append("specialist_service_and_branch_not_confirmed")
         # Apply the same first-party category and identity checks to related
         # services imported across England as to the original bounded pilot.
         if related_pilot or assessment.get("service_class") in set(OVERTURE_RELATED_TAXONOMIES.values()):
@@ -271,6 +290,21 @@ def _publication_decisions(db, candidates, postcodes):
             reasons.append("linked_draft_missing_or_inconsistent")
         elif provider.status not in {"draft", "published"} or branch.status not in {"draft", "published"}:
             reasons.append("provider_or_branch_not_publishable")
+        if proved_branch:
+            if postcode_location_reason(raw, postcodes.get(postcode_key), max_distance_km=0.5):
+                reasons.append("first_party_branch_point_not_confirmed")
+            if branch:
+                branch_row = {**row, "postcode": branch.postcode, "address_line_1": branch.address_line_1}
+                if (not branch_proof_matches(proof, branch_row, service_class)
+                        or postcode_location_reason({"postcode": branch.postcode, "latitude": branch.latitude,
+                                                     "longitude": branch.longitude},
+                                                    postcodes.get(postcode_key), max_distance_km=0.5)):
+                    reasons.append("linked_draft_location_not_confirmed")
+            host = website_domain(proof["source_url"])
+            if not host or any(domain and domain != host for domain in map(website_domain, (
+                row.get("website"), getattr(provider, "website", None), getattr(branch, "website", None)
+            ))):
+                reasons.append("first_party_branch_website_conflict")
         if provider and provider.provider_type != OVERTURE_IMPORT_SERVICE_TYPES.get(assessment.get("service_class")):
             reasons.append("provider_service_class_mismatch")
         municipal = evidence.get("independent_place_identity") or {}
@@ -282,9 +316,14 @@ def _publication_decisions(db, candidates, postcodes):
                    for host in map(website_domain, websites)):
                 reasons.append("cemetery_website_outside_verified_council")
             verified_postcode = municipal.get("matched_postcode")
+            repair = council_draft_repair(candidate)
+            postcode_matches = bool(verified_postcode and verified_postcode == normalise_postcode(candidate.postcode))
+            mapped_point_matches = repair and _overture_coordinate(raw) == tuple(repair.get("point", ()))
+            if repair and not verified_postcode:
+                reasons.append("council_cemetery_postcode_not_confirmed")
             if (not authority_host or municipal.get("site_status") != "operating"
                     or _street_key(row.get("address_line_1")) != municipal.get("matched_street")
-                    or not verified_postcode or verified_postcode != normalise_postcode(candidate.postcode)
+                    or (not postcode_matches and not (mapped_point_matches and not verified_postcode))
                     or postcode_location_reason(raw, postcodes.get(postcode_key), max_distance_km=0.5)):
                 reasons.append("council_cemetery_point_not_confirmed")
             if branch and (_street_key(branch.address_line_1) != municipal.get("matched_street")
@@ -298,6 +337,102 @@ def _publication_decisions(db, candidates, postcodes):
                       "postcode": candidate.postcode, "eligible": not reasons,
                       "reasons": list(dict.fromkeys(reasons))})
     return items
+
+
+@router.get("/candidates/{candidate_id}/duplicate-recommendation")
+def preview_duplicate_recommendation(candidate_id: int, council_url: HttpUrl, postcode: str, map_way_id: int,
+                                     db: Session = Depends(get_db)):
+    candidate = db.get(OvertureCandidate, candidate_id)
+    if candidate is None:
+        raise HTTPException(404, "Overture candidate not found.")
+    try:
+        return duplicate_recommendation(db, candidate, str(council_url), postcode, map_way_id)
+    except (OSError, ValueError, TypeError) as exc:
+        raise HTTPException(422, str(exc)[:240]) from exc
+
+
+@router.post("/candidates/{candidate_id}/approve-relocation")
+def approve_verified_relocation(candidate_id: int, payload: RelocationReviewPayload,
+                                reviewer: str = Depends(require_identity_reviewer), db: Session = Depends(get_db)):
+    candidate = db.query(OvertureCandidate).filter_by(id=candidate_id).with_for_update().one_or_none()
+    if candidate is None:
+        raise HTTPException(404, "Overture candidate not found.")
+    corrections = candidate.approved_corrections or {}
+    location = verified_location(candidate)
+    if (candidate.outcome not in {"exception_review", "enrichment_approved"} or candidate.status != candidate.outcome
+            or candidate.provider_id or candidate.branch_id or not location.get("requires_publication_review")
+            or corrections.get("revision") != payload.expected_revision or (candidate.assessment or {}).get("duplicate_review")
+            or any(location_duplicate_matches(db, candidate, values=location.get("values")).values())):
+        raise HTTPException(409, "The verified relocation is stale, linked, or needs duplicate review.")
+    if relocation_review_matches(candidate, location):
+        return {"status": "already_approved", "candidate_id": candidate_id}
+    review = {"location_fingerprint": location_fingerprint(location), "reviewer": reviewer,
+              "reason": payload.reason, "reviewed_at": datetime.now(timezone.utc).isoformat()}
+    candidate.approved_corrections = {**corrections, "relocation_review": review}
+    assessment = dict(candidate.assessment or {})
+    gate = dict(assessment.get("publication_gate") or {})
+    assessment["previous_place_identity_gate"] = gate or {"status": "held"}
+    assessment["publication_gate"] = {"status": "held", "reason": "awaiting_publication_check"}
+    candidate.assessment = assessment
+    db.add(AuditEvent(entity_type="overture_candidate", entity_id=candidate_id, actor=reviewer,
+                      action="verified_relocation_approved", detail={**review, "verified_location": location}))
+    db.commit()
+    return {"status": "approved_for_publication_check", "candidate_id": candidate_id}
+
+
+@router.post("/candidates/{candidate_id}/repair-council-draft")
+def repair_council_cemetery_draft(candidate_id: int, payload: CemeteryDraftRepairPayload,
+                                  reviewer: str = Depends(require_identity_reviewer), db: Session = Depends(get_db)):
+    from app.overture_tasks import _point_in_ring
+
+    candidate = db.get(OvertureCandidate, candidate_id)
+    if candidate is None:
+        raise HTTPException(404, "Overture candidate not found.")
+    if (candidate.outcome != "enrichment_approved" or not candidate.branch_id
+            or _overture_candidate_service_class(candidate) != "cemetery"):
+        raise HTTPException(409, "A linked, unpublished cemetery draft is required.")
+    raw = effective_overture_record(candidate)
+    row = _normalised_assessment_row(raw)
+    observation_id = candidate.source_observation_id
+    point = _overture_coordinate(raw)
+    evidence = discover_council_place(candidate.candidate_name, candidate.postcode, address=row.get("address_line_1"))
+    if evidence.get("status") != "matched" or evidence.get("source") != "council_operated":
+        raise HTTPException(422, "The council did not verify the operating cemetery and street.")
+    try:
+        ring, mapped = cemetery_boundary(evidence["matched_name"], payload.map_way_id)
+    except (OSError, ValueError, TypeError) as exc:
+        raise HTTPException(422, str(exc)[:240]) from exc
+    if not point or not _point_in_ring(*point, ring):
+        raise HTTPException(422, "The original point is outside the independently mapped cemetery.")
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(196512031)"))
+    db.refresh(candidate, with_for_update=True)
+    provider = db.query(Provider).filter_by(id=candidate.provider_id).with_for_update().one_or_none()
+    branch = db.query(Branch).filter_by(id=candidate.branch_id).with_for_update().one_or_none()
+    if (candidate.status != "enrichment_approved" or candidate.outcome != candidate.status or not provider or not branch
+            or provider.status != "draft" or branch.status != "draft" or branch.provider_id != provider.id
+            or candidate.source_observation_id != observation_id or effective_overture_record(candidate) != raw
+            or db.query(Branch).filter_by(provider_id=provider.id).count() != 1
+            or db.query(OvertureCandidate).filter(OvertureCandidate.id != candidate_id, OvertureCandidate.provider_id == provider.id).count()
+            or any(location_duplicate_matches(db, candidate, values=row).values())):
+        raise HTTPException(409, "The draft is shared, changed, published, or has possible duplicates.")
+    if _overture_coordinate({"latitude": branch.latitude, "longitude": branch.longitude}) != point:
+        raise HTTPException(409, "The draft pin differs from the corroborated source point.")
+    website = evidence["activity_url"]
+    previous = {"provider_website": provider.website, "branch_website": branch.website,
+                "branch_address": branch.address_line_1, "branch_town": branch.town_city}
+    repair = {**mapped, "source_observation_id": observation_id, "point": list(point), "website": website}
+    branch.website = provider.website = website
+    address, _, town = evidence["matched_address"].partition(",")
+    branch.address_line_1 = address.strip()
+    if town.strip() and "," not in town and not is_valid_uk_postcode(town.strip()):
+        branch.town_city = town.strip()
+    candidate.first_party_evidence = {**(candidate.first_party_evidence or {}), "independent_place_identity": evidence,
+                                     "council_draft_repair": repair, "website_url": website}
+    db.add(AuditEvent(entity_type="overture_candidate", entity_id=candidate_id, actor=reviewer,
+                      action="council_cemetery_draft_repaired", detail={**repair, "previous": previous, "council_evidence": evidence}))
+    db.commit()
+    return {"status": "draft_repaired", "candidate_id": candidate_id, "verified_postcode": evidence.get("matched_postcode"), **repair}
 
 
 @router.post("/publication/runs", status_code=202)
@@ -443,6 +578,7 @@ def overture_status(db: Session = Depends(get_db)):
         "feed_schedule": f"Daily at {settings.overture_feed_daily_hour:02d}:{settings.overture_feed_daily_minute:02d} Europe/London",
         "last_feed_check": {"action": last_check.action, "detail": last_check.detail, "created_at": last_check.created_at} if last_check else None,
         "automatic_publication_enabled": settings.overture_auto_publish,
+        "council_publication_enabled": settings.new_listing_workflow_enabled and settings.council_venue_auto_publish,
         "minimum_first_party_confidence": settings.auto_approval_min_confidence,
         "overture_confidence_used_as_approval_proof": False,
         "candidate_count": db.query(OvertureCandidate).count(), "outcomes": counts,
@@ -469,15 +605,27 @@ def check_overture_feed_now(reviewer: str = Depends(require_identity_reviewer)):
 
 @router.post("/feed/prepare-new", status_code=202)
 def prepare_new_listings(reviewer: str = Depends(require_identity_reviewer)):
-    """Start the local new-listing scan only when its safety settings are explicit."""
+    """Start the configured council and Overture lanes of the new-listing workflow."""
     if not settings.new_listing_workflow_enabled:
         raise HTTPException(409, "The local new-listing workflow is not configured.")
-    if (not settings.overture_feed_enabled or not settings.overture_auto_process
-            or not settings.price_enrichment_enabled or settings.overture_related_services_enabled):
+    overture_ready = (settings.overture_feed_enabled and settings.overture_auto_process
+                      and settings.price_enrichment_enabled and not settings.overture_related_services_enabled)
+    council_ready = settings.council_venue_auto_publish
+    if not (overture_ready or council_ready):
         raise HTTPException(409, "New-listing processing is unavailable: check the feed, enrichment and publication settings.")
-    task = poll_latest_overture_release.delay()
-    return {"status": "queued", "task_id": task.id,
-            "message": "Checking Overture and preparing new listings on the configured processing service."}
+    if council_ready:
+        from app.council_venue_tasks import publish_council_sources
+
+        council_task = publish_council_sources.delay()
+    else:
+        council_task = None
+    task = poll_latest_overture_release.delay() if overture_ready else None
+    message = "Checking Overture and preparing new listings on the configured processing service."
+    if council_task:
+        message = ("Checking council venues and Overture for new listings." if task
+                   else "Checking official council sources and publishing verified venues.")
+    return {"status": "queued", "task_id": task.id if task else council_task.id,
+            "council_task_id": council_task.id if council_task else None, "message": message}
 
 
 @router.post("/feed/prepare-pilot", status_code=202)
@@ -494,16 +642,35 @@ def prepare_new_listing_pilot(reviewer: str = Depends(require_identity_reviewer)
 
 @router.post("/places/discover-identities", status_code=202)
 def queue_place_identity_discovery(reviewer: str = Depends(require_identity_reviewer), db: Session = Depends(get_db)):
-    """Check at most 25 currently held places using their official council sites."""
+    """Check at most 25 held places or specialist branches against official sources."""
     from app.place_identity_discovery import discover_held_place_identities, place_identity_check_eligible
+    if db.get_bind().dialect.name == 'postgresql':
+        db.execute(text("SELECT pg_advisory_xact_lock(196512033)"))
     active = db.query(OvertureImportRun).filter(OvertureImportRun.status.in_(['queued', 'running'])).all()
     for run in active:
         if ((run.outcomes or {}).get('_meta') or {}).get('run_type') == 'place_identity_discovery':
             return {'run_id': run.id, 'status': run.status, 'message': 'A place identity check is already running.'}
-    candidates = db.query(OvertureCandidate).filter(OvertureCandidate.outcome.in_(['exception_review', 'enrichment_approved'])).order_by(OvertureCandidate.id).all()
-    held = [c for c in candidates if place_identity_check_eligible(c, _overture_candidate_service_class(c))]
-    held.sort(key=lambda c: (bool((c.first_party_evidence or {}).get('independent_place_identity')), c.id))
-    ids = [c.id for c in held[:25]]
+    query = db.query(OvertureCandidate).filter(
+        OvertureCandidate.outcome.in_(['exception_review', 'enrichment_approved']),
+        OvertureCandidate.status == OvertureCandidate.outcome,
+    )
+    held = [
+        candidate for candidate in query.order_by(OvertureCandidate.id)
+        if (candidate.outcome == 'enrichment_approved' or _website_only_exception(candidate))
+        and not (candidate.assessment or {}).get('duplicate_review')
+        and place_identity_check_eligible(candidate, _overture_candidate_service_class(candidate))
+    ]
+    held.sort(key=lambda c: (
+        bool((c.first_party_evidence or {}).get('service_identity_last_check')
+             or (c.first_party_evidence or {}).get('independent_place_identity')),
+        c.id,
+    ))
+    ids = []
+    for candidate in held:
+        if not any(location_duplicate_matches(db, candidate).values()):
+            ids.append(candidate.id)
+            if len(ids) == 25:
+                break
     if not ids:
         return {'status': 'empty', 'message': 'No places are waiting for an identity check.'}
     run = OvertureImportRun(status='queued', records_received=len(ids), records_processed=0,
@@ -516,7 +683,7 @@ def queue_place_identity_discovery(reviewer: str = Depends(require_identity_revi
     except Exception:
         run.status = 'failed'; run.error_message = 'Could not queue place identity discovery.'; db.commit()
         raise HTTPException(503, run.error_message)
-    return {'run_id': run.id, 'status': run.status, 'message': f'Checking council evidence for {len(ids)} places.'}
+    return {'run_id': run.id, 'status': run.status, 'message': f'Checking official evidence for {len(ids)} candidates.'}
 
 
 @router.post("/process", status_code=202)

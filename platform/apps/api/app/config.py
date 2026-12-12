@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     # Kept separate from the legacy Companies House approval switch.
     # Publication remains disabled until the Overture workflow explicitly opts in.
     overture_auto_publish: bool = False
+    council_venue_auto_publish: bool = False
     auto_approval_min_confidence: float = 0.94
     # Process each completed Overture import independently of publication.
     overture_auto_process: bool = True

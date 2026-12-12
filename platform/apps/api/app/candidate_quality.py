@@ -170,6 +170,13 @@ def classify_service(
     if name_text.strip() in KNOWN_DIRECTORY_NAMES:
         return "directory_or_comparison"
 
+    if re.match(r"^cemetery\s+(?:road|street|lane|avenue|drive|way|close)\b", name_text) and not re.search(
+        r"\b(?:cemetery|burial ground)\b", name_text.split(maxsplit=2)[-1]
+    ):
+        return "likely_irrelevant"
+    if re.search(r"\brepatriation\s+(?:memorial|monument)\b", name_text):
+        return "likely_irrelevant"
+
     # Exclude clearly identified non-director services even when Overture
     # supplies a broad funeral-service taxonomy.
     explicit_director = any(term in name_text for term in FUNERAL_TERMS)
@@ -203,6 +210,8 @@ def classify_service(
 
     # Natural/woodland/green burial locations are burial-ground services, not
     # funeral-director branches, even when Overture supplies funeral taxonomy.
+    if re.search(r"\bcrematorium\b", name_text):
+        return "crematorium"
     if any(term in fields for term in CATEGORY_TERMS["cemetery"]):
         return "cemetery"
 

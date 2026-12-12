@@ -8,10 +8,11 @@ import urllib.request
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, HttpUrl
-from sqlalchemy import case, or_, func, and_, not_, exists
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy import case, or_, func, and_, not_, exists, select
+from sqlalchemy.orm import Session, joinedload, aliased
 from app.database import get_db
 from app.config import settings
+from app.council_venues import COUNCIL_VENUE_SOURCE, VENUE_TYPES
 from app.identity_review_auth import require_identity_reviewer
 from app.models import Provider, Branch, SourceObservation, AuditEvent, OvertureCandidate, PricingEvidence, SourcePermission, BusinessListingAccess
 from app.pricing_enrichment import (
@@ -501,6 +502,16 @@ def _listing_provenance(db: Session, branch_ids: list[int]) -> dict[int, dict]:
         if registration.branch_id not in result:
             result[registration.branch_id] = {"listing_source": "Business registration", "source_release": None,
                 "candidate_last_checked_at": None, "provider_assessment": "not_independently_assessed"}
+    council_rows = (db.query(SourceObservation).filter(SourceObservation.branch_id.in_(branch_ids),
+                    SourceObservation.source_type == COUNCIL_VENUE_SOURCE,
+                    SourceObservation.review_status == "accepted").order_by(SourceObservation.id).all())
+    for observation in council_rows:
+        venue = observation.observed_data["venue"]
+        result[observation.branch_id] = {
+            "listing_source": "Local authority", "source_url": observation.source_url, "source_release": None,
+            "candidate_last_checked_at": observation.retrieved_at, "provider_assessment": "not_independently_assessed",
+            "location_source": venue["point_source"], "confirmed_services": list(venue["services"]),
+        }
     return result
 
 
@@ -536,7 +547,7 @@ def _human_service_filter():
             SourceObservation.source_type == "business_registration", SourceObservation.review_status == "accepted")
         claimed = exists().where(BusinessListingAccess.branch_id == Branch.id)
         filters.append(or_(~Provider.provider_type.in_(("cemetery", "crematorium", "woodland_burial")),
-                           corroborated, registered, claimed))
+                           corroborated, registered, claimed, _council_service()))
     return and_(*filters)
 
 
@@ -554,6 +565,30 @@ def _verified_woodland_burial():
                           SourceObservation.source_type == "verified_woodland_burial",
                           SourceObservation.review_status == "accepted",
                           SourceObservation.source_url.is_not(None))
+
+
+def _council_service(category=None):
+    observation = aliased(SourceObservation)
+    latest = (select(func.max(observation.id)).where(observation.branch_id == Branch.id,
+              observation.source_type == COUNCIL_VENUE_SOURCE, observation.review_status == "accepted")
+              .correlate(Branch).scalar_subquery())
+    clause = exists().where(observation.id == latest)
+    if category:
+        clause = clause.where(observation.observed_data["services"][category].as_boolean().is_(True))
+    return clause
+
+
+def _venue_category_filter(category):
+    legacy = Provider.provider_type == category
+    if category == "woodland_burial":
+        name = func.lower(Branch.branch_name)
+        explicit = or_(*(name.like(f"%{term}%") for term in (
+            "woodland burial", "woodlands burial", "woodland cemetery", "natural burial", "green burial",
+        )))
+        legacy = or_(legacy, and_(Provider.provider_type == "cemetery", or_(explicit, _verified_woodland_burial())))
+    elif category == "crematorium":
+        legacy = or_(legacy, and_(Provider.provider_type == "cemetery", _combined_cemetery_crematorium()))
+    return or_(_council_service(category), and_(not_(_council_service()), legacy))
 
 
 def _service_source_policy():
@@ -577,14 +612,8 @@ def public_search(q: str = Query(min_length=2), limit: int = 50,
         raise HTTPException(422, "Online memorial services are not searched by location")
     query = db.query(Branch, Provider).join(Provider).filter(
         Provider.status == "published", Branch.status == "published", _service_source_policy(), _human_service_filter())
-    if category == "woodland_burial":
-        name = func.lower(Branch.branch_name)
-        explicit_name = or_(*(name.like(f"%{term}%") for term in ("woodland burial", "woodlands burial", "woodland cemetery", "natural burial", "green burial")))
-        query = query.filter(or_(Provider.provider_type == "woodland_burial",
-                                 and_(Provider.provider_type == "cemetery", or_(explicit_name, _verified_woodland_burial()))))
-    elif category == "crematorium":
-        query = query.filter(or_(Provider.provider_type == "crematorium",
-                                 and_(Provider.provider_type == "cemetery", _combined_cemetery_crematorium())))
+    if category in VENUE_TYPES:
+        query = query.filter(_venue_category_filter(category))
     else:
         query = query.filter(Provider.provider_type == category)
     if category == "funeral_director":
@@ -648,16 +677,10 @@ def public_service_categories(db: Session = Depends(get_db)):
             .filter(Provider.status == "published", Branch.status == "published", _service_source_policy(), _human_service_filter())
             .group_by(Provider.provider_type).all())
     counts = dict(rows)
-    name = func.lower(Branch.branch_name)
-    woodland_name = or_(*(name.like(f"%{term}%") for term in ("woodland burial", "woodlands burial", "woodland cemetery", "natural burial", "green burial")))
-    woodland_cemeteries = (db.query(func.count(Branch.id)).join(Provider)
-        .filter(Provider.status == "published", Branch.status == "published", _service_source_policy(),
-                Provider.provider_type == "cemetery", or_(woodland_name, _verified_woodland_burial()), _human_service_filter()).scalar() or 0)
-    combined_count = (db.query(func.count(Branch.id)).join(Provider)
-        .filter(Provider.status == "published", Branch.status == "published", _service_source_policy(),
-                _human_service_filter(), Provider.provider_type == "cemetery", _combined_cemetery_crematorium()).scalar() or 0)
-    counts["crematorium"] = int(counts.get("crematorium", 0)) + combined_count
-    counts["woodland_burial"] = int(counts.get("woodland_burial", 0)) + woodland_cemeteries
+    for category in VENUE_TYPES:
+        counts[category] = (db.query(func.count(Branch.id)).join(Provider)
+            .filter(Provider.status == "published", Branch.status == "published", _service_source_policy(),
+                    _human_service_filter(), _venue_category_filter(category)).scalar() or 0)
     return {"items": [{"id": key, "label": value, "search_scope": "online" if key == "online_memorial" else "local",
                        "published_count": int(counts.get(key, 0))} for key, value in SERVICE_CATEGORIES.items()]}
 
@@ -681,10 +704,19 @@ def public_service(branch_id: int, db: Session = Depends(get_db)):
     if not row:
         raise HTTPException(404, "Published service not found")
     branch, provider = row
+    provenance = _listing_provenance(db, [branch.id]).get(branch.id)
+    verified = (provenance or {}).get("confirmed_services")
     combined = provider.provider_type == "cemetery" and bool(re.search(r"\b(?:cemetery|cemeteries)\b", branch.branch_name, re.I)) and bool(re.search(r"\b(?:crematorium|crematoria)\b", branch.branch_name, re.I)) and not re.search(r"\b(?:institute|association)\b", branch.branch_name, re.I)
+    if verified:
+        category = next(key for key in VENUE_TYPES if key in verified)
+        labels = {"cemetery": "cemetery", "crematorium": "crematorium", "woodland_burial": "natural burial ground"}
+        category_label = " and ".join(labels[key] for key in VENUE_TYPES if key in verified).capitalize()
+    else:
+        category = provider.provider_type
+        category_label = "Cemetery and crematorium" if combined else SERVICE_CATEGORIES[category]
     return {**branch_dict(branch), "provider_name": provider.display_name or provider.trading_name,
-            "service_category": provider.provider_type, "category_label": "Cemetery and crematorium" if combined else SERVICE_CATEGORIES[provider.provider_type],
-            "listing_provenance": _listing_provenance(db, [branch.id]).get(branch.id),
+            "service_category": category, "category_label": category_label,
+            "listing_provenance": provenance,
             "location_review": _branch_location_reviews(db, [branch.id]).get(branch.id), "prices": _public_price_rows(db, provider, branch)}
 
 

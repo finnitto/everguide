@@ -36,8 +36,9 @@ def publication_retry_due(candidate, *, now=None):
         return True
     # A newly corroborated place explicitly clears the old check timestamp;
     # keep the prior gate for audit and allow one fresh publication decision.
-    identity = (getattr(candidate, 'first_party_evidence', None) or {}).get('independent_place_identity') or {}
-    if (not gate.get('checked_at') and identity.get('status') == 'matched'
+    evidence = getattr(candidate, 'first_party_evidence', None) or {}
+    identity = evidence.get('independent_place_identity') or {}
+    if (not gate.get('checked_at') and (identity.get('status') == 'matched' or evidence.get('service_branch_evidence'))
             and (candidate.assessment or {}).get('previous_place_identity_gate')):
         return True
     checked = _timestamp(gate.get("checked_at"))

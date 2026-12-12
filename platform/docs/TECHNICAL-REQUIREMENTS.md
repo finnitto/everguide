@@ -6,7 +6,13 @@
 
 Waylanta supports bereaved families with UK guidance, a private-on-device checklist, funeral and location search, price comparison, and grief support. Directory coverage and public guidance must be transparent, accessible and source-backed. Families are not charged for guidance; business payments must not affect natural search ranking or imply endorsement.
 
-The currently agreed automated Overture intake scope is funeral directors, direct cremation providers, repatriation specialists, cemeteries, crematoria and natural burial grounds. Classification is evidence-dependent and not every category is reliably discoverable. Other local services participate through verified registration or claims; registration does not require an Overture record. Companies House is not a source for this Overture-first workflow. Council and operator sites provide corroboration; they do not currently replace Overture as the automated candidate source.
+The automated Overture intake covers funeral directors, direct cremation providers, repatriation specialists, cemeteries, crematoria and natural burial grounds. Other local services participate through verified registration or claims. Cemeteries, crematoria and natural burial grounds also have an independent publication route for verified local-authority sources.
+
+## Council venue publication
+
+The **Find and prepare new listings** action starts council verification when `COUNCIL_VENUE_AUTO_PUBLISH` is enabled. The isolated preview configuration enables the council route. Its initial sources are South Bristol and Coleford. The job verifies live council pages, checks the location and offered services, and publishes qualifying venues without a separate schedule or venue review. The council task is queued before the Overture scan and can run when that scan is disabled or has no new release.
+
+One public branch represents each physical site. When a single public branch already represents it, council evidence becomes the source of record. Competing Overture drafts remain private and retain their source records. Subsequent Overture publication checks hold same-site matches against the council listing. Multiple plausible public matches are held to avoid creating a further public listing.
 
 ## Architecture and implemented capabilities
 

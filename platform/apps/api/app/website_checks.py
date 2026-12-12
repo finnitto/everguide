@@ -316,6 +316,75 @@ def _extract_place_links(decoded: str, checked_url: str) -> list[dict]:
     return links[:50]
 
 
+def _extract_fbca_crematoria(decoded):
+    """Read an operator lead only from the entry containing the venue and postcode."""
+    entries = []
+    chunks = re.split(r'<div\b[^>]*class=["\']directory__item["\'][^>]*>', decoded, flags=re.I)
+    for entry in chunks[1:]:
+        heading = re.search(r'<h3\b[^>]*>(.*?)</h3\s*>', entry, re.I | re.S)
+        address = re.search(r'<p\b[^>]*>(.*?)</p\s*>', entry, re.I | re.S)
+        if not heading or not address:
+            continue
+        name = html.unescape(re.sub(r'<[^>]+>', ' ', heading[1])).strip()
+        text = html.unescape(re.sub(r'<[^>]+>', ' ', address[1].split('Tel:')[0].split('Email:')[0]))
+        codes = {re.sub(r'\s+', '', code.upper()) for code in re.findall(
+            r'\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b', text, re.I
+        )}
+        if not name or len(codes) != 1:
+            continue
+        urls = list(dict.fromkeys(html.unescape(url) for url in re.findall(
+            r'href=["\'](https?://[^"\']+)["\']', address[1], re.I
+        )))
+        entries.append({"name": name, "postcode": codes.pop(), "operator_url": urls[0] if len(urls) == 1 else None})
+    return entries[:50]
+
+
+def _extract_contact_links(decoded, checked_url):
+    """Collect labelled contact/location URLs from the same HTTPS site."""
+    host = _provider_host_key(urllib.parse.urlsplit(checked_url).hostname or '')
+    links = []
+    for href, label in re.findall(r'<a\b[^>]*href=["\']([^"\']+)["\'][^>]*>(.*?)</a\s*>', decoded, re.I | re.S):
+        label = html.unescape(re.sub(r'<[^>]+>', ' ', label)).strip()
+        if not re.fullmatch(r'contact(?: us| details)?|find us|how to find us|getting here|location|directions', label, re.I):
+            continue
+        url = urllib.parse.urldefrag(urllib.parse.urljoin(checked_url, html.unescape(href)))[0]
+        try:
+            parsed = urllib.parse.urlsplit(url)
+            if (parsed.scheme == 'https' and not parsed.username and not parsed.password
+                    and parsed.port in (None, 443) and _provider_host_key(parsed.hostname or '') == host
+                    and url not in links):
+                links.append(url)
+        except ValueError:
+            continue
+    return links[:3]
+
+
+def _extract_named_postal_blocks(decoded):
+    """Extract compact address blocks with an explicit name and postcode."""
+    blocks = []
+    clean = re.sub(r'<(script|style|nav|footer)\b[^>]*>.*?</\1\s*>', ' ', decoded, flags=re.I | re.S)
+    # An address can be written as one paragraph with line breaks or as
+    # consecutive paragraphs in a contact section.
+    for marker in re.finditer(
+        r'<(p|h[1-4]|address)\b[^>]*>(?:\s*<[^>]+>)*\s*(?:Address|Find Us)(?:\s*</(?:span|strong|b)>)*\s*</\1\s*>',
+        clean, re.I,
+    ):
+        blocks.append(clean[marker.end():marker.end() + 3500])
+    blocks.extend(re.findall(r'<(?:p|address)\b[^>]*>(.{1,800}?)</(?:p|address)\s*>', clean, re.I | re.S)[:300])
+    results = []
+    for block in blocks:
+        separated = re.sub(r'<(?:br\s*/?|/p|/div|/li)\s*>', '\n', block, flags=re.I)
+        lines = [re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', line))).strip()
+                 for line in separated.splitlines()]
+        lines = [line for line in lines if line]
+        for i, line in enumerate(lines[:12]):
+            if i >= 3 and re.fullmatch(r'[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}', line, re.I):
+                name, street, town = lines[i-3:i]
+                if max(map(len, (name, street, town))) <= 120:
+                    results.append(dict(name=name, street=street, town=town, postcode=line))
+    return results[:25]
+
+
 def _extract_same_site_search(decoded: str, checked_url: str):
     host = (urllib.parse.urlsplit(checked_url).hostname or '').lower().removeprefix('www.')
     for form in re.findall(r'<form\b[^>]*>.*?</form\s*>', decoded, re.I | re.S)[:30]:
@@ -407,7 +476,7 @@ def _extract_crematorium_contact_addresses(decoded):
     return results
 
 
-def verify_candidate(url: str, *, read_cemetery_document=False):
+def verify_candidate(url: str, *, read_cemetery_document=False, read_council_text=False):
     max_redirects = int(getattr(settings, "website_max_redirects", DEFAULT_MAX_REDIRECTS))
     max_redirects = max(0, min(max_redirects, 5))
     current_url = url
@@ -505,22 +574,37 @@ def verify_candidate(url: str, *, read_cemetery_document=False):
     extracted = _extract_funeral_provider_data(decoded)
     related_extracted = _extract_related_business_data(decoded, current_url)
     place_extracted = _extract_place_page_evidence(decoded)
+    final = urllib.parse.urlsplit(current_url)
+    fbca = (final.hostname == "www.fbca.org.uk"
+            and re.fullmatch(r"/crematoria/(?:page/\d+/)?", final.path))
     from app.council_cemetery_evidence import active_cemetery_entries
-    return {"status": "reachable", "final_url": current_url, "http_status": code,
+    result = {"status": "reachable", "final_url": current_url, "http_status": code,
             "content_type": content_type, "page_title": title, "robots_allowed": True,
             "content_sha256": hashlib.sha256(body).hexdigest(), "extracted_data": extracted,
             "robots_http_status": robots_status, "robots_rules": "not_found" if robots_status in (404, 410) else "checked",
             "related_business_evidence": related_extracted,
             "place_identity_evidence": place_extracted,
+            "fbca_crematoria": _extract_fbca_crematoria(decoded) if fbca else [],
             "council_operated_cemetery_entries": active_cemetery_entries(decoded, _extract_place_page_evidence),
             "place_correction_sections": _extract_place_correction_sections(decoded),
             "crematorium_directory_links": _extract_crematorium_directory_links(decoded),
             "crematorium_contact_addresses": _extract_crematorium_contact_addresses(decoded),
             "structured_place_locations": _extract_structured_place_locations(decoded),
             "place_links": _extract_place_links(decoded, current_url),
+            "contact_links": _extract_contact_links(decoded, current_url),
+            "named_postal_blocks": _extract_named_postal_blocks(decoded),
             "site_search": _extract_same_site_search(decoded, current_url),
             "redirect_count": redirects_followed,
             "detail": ("Technical reachability and structured business identity signals were checked. "
                        "Only extracted identity fields and a content digest are retained; the page body is discarded." if extracted else
                        "Technical reachability confirmed, but no qualifying structured funeral-provider identity was extracted. "
                        "The page body is discarded and reachability alone is not identity verification.")}
+    if read_council_text and final.hostname and final.hostname.endswith(".gov.uk"):
+        clean = re.sub(r'<(script|style|noscript)\b[^>]*>.*?</\1\s*>', ' ', decoded, flags=re.I | re.S)
+        result["council_text"] = html.unescape(re.sub(r"<[^>]+>", " ", clean))
+        result["council_map_links"] = [
+            html.unescape(href) for href in re.findall(r'href=["\'](https://[^"\']+)["\']', clean, re.I)
+            if urllib.parse.urlsplit(html.unescape(href)).hostname in ("www.google.com", "www.google.co.uk")
+            and "/maps/place/" in href
+        ][:50]
+    return result

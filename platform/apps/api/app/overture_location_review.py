@@ -217,6 +217,67 @@ def _mapped_crematorium(raw, name, operator_url, place):
         'map_operator': match['tags']['operator'], 'map_source': 'OpenStreetMap contributors', 'map_match': 'source_point_inside_site'}
 
 
+def cemetery_boundary(name, way_id):
+    """Read one named cemetery boundary from a fixed public map API."""
+    with urlopen(f'https://api.openstreetmap.org/api/0.6/way/{int(way_id)}/full.json', timeout=12) as response:
+        if _host(response.geturl()) != 'api.openstreetmap.org':
+            raise ValueError('Unexpected map service redirect')
+        body = response.read(250001)
+    if len(body) > 250000:
+        raise ValueError('Cemetery boundary exceeds the response limit')
+    elements = json.loads(body).get('elements', [])
+    way = next((item for item in elements if item['type'] == 'way' and item['id'] == way_id), {})
+    tags = way.get('tags', {})
+    if tags.get('landuse') != 'cemetery' or not _same_place(name, tags.get('name')):
+        raise ValueError('Mapped boundary does not identify the named cemetery')
+    nodes = {item['id']: (item['lon'], item['lat']) for item in elements if item['type'] == 'node'}
+    ring = way.get('nodes', [])
+    if len(ring) < 4 or ring[0] != ring[-1] or not all(node in nodes for node in ring):
+        raise ValueError('Mapped site lacks a complete closed boundary')
+    return [nodes[node] for node in ring], {'map_url': f'https://www.openstreetmap.org/way/{way_id}',
+        'map_source': 'OpenStreetMap contributors', 'map_version': way.get('version')}
+
+
+def duplicate_recommendation(db, candidate, council_url, postcode, way_id):
+    """Compare possible duplicates with the independently identified cemetery boundary."""
+    from app.overture_tasks import _overture_coordinate, _point_in_ring
+
+    authority = council_for_postcode(postcode)
+    if not authority or _host(authority['url']) != _host(council_url):
+        raise ValueError('Council page is outside the postcode authority')
+    page = _verified_page(council_url)
+    name = (candidate.raw_data or {}).get('name') or candidate.candidate_name
+    entries = [item for item in page.get('place_identity_evidence', []) if _same_place(name, item['name'])
+               and normalise_postcode(item.get('postcode')) == normalise_postcode(postcode)]
+    if len(entries) != 1:
+        raise ValueError('Council did not identify one matching cemetery at the supplied postcode')
+    ring, map_evidence = cemetery_boundary(entries[0]['name'], way_id)
+    matches = location_duplicate_matches(db, candidate)
+    candidates = db.query(OvertureCandidate).filter(OvertureCandidate.id.in_([candidate.id, *matches['candidate_ids']])).all()
+    branch_ids = set(matches['branch_ids']) | {row.branch_id for row in candidates if row.branch_id}
+    branches = db.query(Branch).filter(Branch.id.in_(branch_ids)).order_by(Branch.id).all()
+
+    def inside(raw):
+        point = _overture_coordinate(raw)
+        return _point_in_ring(*point, ring) if point else None
+
+    candidate_results = [{'id': row.id, 'source_id': row.gers_id, 'name': row.candidate_name, 'postcode': row.postcode,
+        'inside_boundary': inside(row.raw_data or {}), 'branch_id': row.branch_id, 'outcome': row.outcome} for row in candidates]
+    branch_results = [{'id': row.id, 'name': row.branch_name, 'postcode': row.postcode, 'status': row.status,
+        'inside_boundary': inside({'longitude': row.longitude, 'latitude': row.latitude})} for row in branches]
+    supported = [row for row in candidate_results if row['inside_boundary'] is True]
+    canonical = None
+    if len(supported) == 1 and all(row['inside_boundary'] is not None for row in candidate_results):
+        chosen = supported[0]
+        if (normalise_postcode(chosen['postcode']) == normalise_postcode(postcode)
+                and all(row['status'] != 'published' and (row['id'] == chosen['branch_id'] or row['inside_boundary'] is False)
+                        for row in branch_results)):
+            canonical = chosen['id']
+    return {'status': 'recommendation' if canonical else 'duplicate_review', 'canonical_candidate_id': canonical,
+        'candidates': candidate_results, 'branches': branch_results, 'official_postcode': postcode,
+        'official_address': entries[0].get('address_text'), 'council_url': page['final_url'], **map_evidence}
+
+
 def _verify_location(name, council_url, operator_url, *, council=None, raw=None):
     council_host = _host(council_url)
     if not council_host.endswith(".gov.uk"):
