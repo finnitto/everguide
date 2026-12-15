@@ -149,3 +149,28 @@ def test_manual_feed_check_remains_available_when_scheduling_is_disabled(monkeyp
         app.dependency_overrides.pop(require_identity_reviewer, None)
         Base.metadata.drop_all(engine)
         engine.dispose()
+
+
+def test_candidate_csv_exports_filtered_results_beyond_current_page():
+    import csv
+    from io import StringIO
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from app.database import Base
+    from app.models import OvertureCandidate
+    from app.routers.overture import list_overture_candidates
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        db.add_all([
+            OvertureCandidate(gers_id="first", candidate_name='=Cemetery "One"', postcode="", outcome="exception_review"),
+            OvertureCandidate(gers_id="second", candidate_name="Cemetery Two", postcode="", outcome="exception_review"),
+            OvertureCandidate(gers_id="other", candidate_name="Other Service", postcode="", outcome="exception_review"),
+        ])
+        db.commit()
+        response = list_overture_candidates(queue="publication", q="Cemetery", limit=1, offset=1, db=db, export_csv=True)
+    rows = list(csv.DictReader(StringIO(response.body.decode("utf-8-sig"))))
+    assert [row["Name"] for row in rows] == ['\'=Cemetery "One"', "Cemetery Two"]
+    assert [row["Listing status"] for row in rows] == ["Not published", "Not published"]
+    assert response.headers["cache-control"] == "no-store"

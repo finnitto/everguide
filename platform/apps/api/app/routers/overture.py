@@ -1,9 +1,12 @@
-from datetime import datetime, timezone
+import csv
 import re
 from collections import Counter
+from datetime import datetime, timezone
+from io import StringIO
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, StringConstraints
 from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
 from sqlalchemy import func, distinct, text, or_, and_, exists, not_, String, cast
 from sqlalchemy.orm import Session
 from app.database import get_db
@@ -151,7 +154,30 @@ def service_category_summary(db: Session = Depends(get_db)):
         group["total"] += 1
         status = outcome or "unknown"
         group["outcomes"][status] = group["outcomes"].get(status, 0) + 1
+    from collections import Counter
+    from app.routers.providers import public_cemetery_inventory
+
+    public_cemeteries = public_cemetery_inventory(db)
+    council_run = (db.query(OvertureImportRun).filter(
+        OvertureImportRun.status == "completed",
+        OvertureImportRun.outcomes["_meta"]["run_type"].as_string() == "council_venue_publication",
+    ).order_by(OvertureImportRun.id.desc()).first())
+    coverage = None
+    if council_run:
+        data = council_run.outcomes or {}
+        authorities = list((data.get("authorities") or {}).values())
+        verified = {"published", "already_published"}
+        coverage = {
+            "run_id": council_run.id, "completed_at": council_run.completed_at,
+            "checked": len(authorities), "reachable": sum(bool(row.get("reachable")) for row in authorities),
+            "with_verified_venues": sum(bool(verified.intersection(row.get("venue_statuses", []))) for row in authorities),
+            "with_inventory": (sum(bool(row.get("inventory_venues")) for row in authorities)
+                               if any("inventory_venues" in row for row in authorities) else None),
+        }
     return {"items": sorted(groups.values(), key=lambda group: group["category"]),
+            "public_cemeteries": {"total": len(public_cemeteries), "by_source": Counter(row["source"] for row in public_cemeteries),
+                                  "listings": public_cemeteries},
+            "council_coverage": coverage,
             "related_feed_enabled": settings.overture_related_services_enabled,
             "note": "Counts reflect stored candidate assessments and may differ from live provider or branch publication status."}
 
@@ -1211,7 +1237,7 @@ def list_overture_candidates(outcome: str | None = None, limit: int = 100, offse
                              queue: str | None = None, q: str | None = None,
                              reason: str | None = None, reason_mode: str = "include",
                              archive_state: str = 'active', service_types: str | None = None,
-                             db: Session = Depends(get_db)):
+                             db: Session = Depends(get_db), export_csv: bool = False):
     query = db.query(OvertureCandidate)
     if queue not in (None, "review", "publication_held", "enrichment", "publication"):
         raise HTTPException(400, "Unknown candidate queue")
@@ -1266,8 +1292,42 @@ def list_overture_candidates(outcome: str | None = None, limit: int = 100, offse
                                  OvertureCandidate.gers_id.ilike(term), cast(OvertureCandidate.assessment, String).ilike(term)))
     if outcome:
         query = query.filter(OvertureCandidate.outcome == outcome)
+    ordered = query.order_by(OvertureCandidate.candidate_name.asc(), OvertureCandidate.id.asc())
+    if export_csv:
+        fields = ("Candidate ID", "Name", "Postcode", "GERS ID", "Service category", "Outcome",
+                  "Candidate status", "Listing status", "Publication check", "Publication blockers",
+                  "Assessment reasons", "Price check", "Branch ID", "Provider ID", "Source website", "Last checked")
+        published = exists().where(Branch.id == OvertureCandidate.branch_id,
+            Branch.provider_id == OvertureCandidate.provider_id, Branch.status == "published",
+            Provider.id == OvertureCandidate.provider_id, Provider.status == "published")
+        buffer = StringIO(newline="")
+        writer = csv.writer(buffer)
+        writer.writerow(fields)
+
+        def spreadsheet_cell(value):
+            if isinstance(value, str) and (value.lstrip().startswith(("=", "+", "-", "@"))
+                                           or value.startswith(("\t", "\r", "\n"))):
+                return "'" + value
+            return value
+
+        for row, is_public in ordered.add_columns(published.label("is_public")).yield_per(500):
+            assessment = row.assessment or {}
+            gate = assessment.get("publication_gate") or {}
+            evidence = row.first_party_evidence or {}
+            values = (row.id, row.candidate_name, row.postcode, row.gers_id, assessment.get("service_class"),
+                      row.outcome, row.status, "Published" if is_public else "Not published",
+                      gate.get("status"), " | ".join(map(str, gate.get("reasons") or [])),
+                      assessment.get("reasons"), (evidence.get("pricing_enrichment") or {}).get("status"),
+                      row.branch_id, row.provider_id,
+                      evidence.get("website_url") or _normalised_assessment_row(dict(row.raw_data or {})).get("website"),
+                      row.last_checked_at.isoformat() if row.last_checked_at else None)
+            writer.writerow(spreadsheet_cell(value) for value in values)
+        filename = f"waylanta-{queue or 'candidates'}-{archive_state}.csv"
+        return Response("\ufeff" + buffer.getvalue(), media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"})
+
     total = query.count()
-    rows = query.order_by(OvertureCandidate.candidate_name.asc()).offset(max(0, offset)).limit(min(max(1, limit), 500)).all()
+    rows = ordered.offset(max(0, offset)).limit(min(max(1, limit), 500)).all()
     archive_rows = {a.candidate_id: a for a in db.query(CandidateReviewArchive).filter(
         CandidateReviewArchive.candidate_id.in_([r.id for r in rows]), CandidateReviewArchive.queue == queue).all()} if queue in {'enrichment', 'publication'} else {}
     linked_branches = {b.id: b for b in db.query(Branch).filter(Branch.id.in_([r.branch_id for r in rows if r.branch_id])).all()}

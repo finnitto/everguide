@@ -95,6 +95,38 @@ def list_providers(q: str | None = None, status: str | None = None, limit: int =
     rows=query.order_by(Provider.trading_name).offset(offset).limit(limit).all()
     return {"items":[provider_dict(p) for p in rows],"count":query.count()}
 
+@router.get("/providers/branches/location-worklist", dependencies=[Depends(require_identity_reviewer)])
+def location_worklist(q: str | None = Query(None, max_length=120), branch_id: int | None = Query(None, ge=1),
+                      limit: int = Query(12, ge=1, le=50), db: Session = Depends(get_db)):
+    """Return a bounded sample of published physical-service listings awaiting a location classification."""
+    base = db.query(Branch, Provider).join(Provider)
+    if branch_id is not None:
+        base = base.filter(Branch.id == branch_id)
+    elif q and q.strip():
+        term = f"%{q.strip()}%"
+        base = base.filter(or_(Branch.branch_name.ilike(term), Branch.postcode.ilike(term),
+                               Branch.town_city.ilike(term), Provider.trading_name.ilike(term)))
+    else:
+        last_type = (select(SourceObservation.observed_data["location_type"].as_string())
+                     .where(SourceObservation.branch_id == Branch.id,
+                            SourceObservation.source_type == "branch_location_review",
+                            SourceObservation.review_status == "accepted")
+                     .order_by(SourceObservation.retrieved_at.desc(), SourceObservation.id.desc())
+                     .limit(1).correlate(Branch).scalar_subquery())
+        base = base.filter(Branch.status == "published", Provider.status == "published",
+                           Provider.provider_type != "online_memorial",
+                           func.coalesce(last_type, "unknown") == "unknown")
+    rows = base.order_by(Branch.branch_name, Branch.id).limit(limit).all()
+    reviews = _branch_location_reviews(db, [branch.id for branch, _ in rows])
+    return {"items": [
+        {"id": branch.id, "name": branch.branch_name, "provider": provider.trading_name,
+         "address": ", ".join(part for part in (branch.address_line_1, branch.address_line_2,
+                                               branch.town_city, branch.postcode) if part),
+         "website": branch.website or provider.website, "review": reviews.get(branch.id)}
+        for branch, provider in rows
+    ]}
+
+
 @router.post("/providers", status_code=410)
 def create_provider(payload: ProviderCreate, reviewer: str = Depends(require_identity_reviewer), db: Session = Depends(get_db)):
     """Retired: providers may only be created by the Overture publication service."""
@@ -683,6 +715,21 @@ def public_service_categories(db: Session = Depends(get_db)):
                     _human_service_filter(), _venue_category_filter(category)).scalar() or 0)
     return {"items": [{"id": key, "label": value, "search_scope": "online" if key == "online_memorial" else "local",
                        "published_count": int(counts.get(key, 0))} for key, value in SERVICE_CATEGORIES.items()]}
+
+
+def public_cemetery_inventory(db: Session):
+    rows = (db.query(Branch.id, Branch.branch_name, Branch.town_city, Branch.postcode).join(Provider)
+            .filter(Provider.status == "published", Branch.status == "published", _service_source_policy(),
+                    _human_service_filter(), _venue_category_filter("cemetery"))
+            .order_by(Branch.branch_name, Branch.id).all())
+    provenance = _listing_provenance(db, [row.id for row in rows])
+    items = []
+    for row in rows:
+        source = provenance.get(row.id, {})
+        items.append({"id": row.id, "name": row.branch_name, "town": row.town_city, "postcode": row.postcode,
+                      "source": source.get("listing_source", "Other directory source"),
+                      "source_url": source.get("source_url"), "location_source": source.get("location_source")})
+    return items
 
 
 @router.get("/directory/services/online")

@@ -1,8 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import Link from "next/link";
-import BrandMark from "../../BrandMark";
+import { AdminWorkspace, ReviewerLogin, useReviewerSession } from "../AdminWorkspace";
 import "./pricing-modern.css";
 
 const API = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
@@ -101,8 +100,13 @@ function formatAmount(row: PriceEvidence) {
 }
 
 export default function PricingReviewPage() {
-  const [token, setToken] = useState("");
-  const [tokenInput, setTokenInput] = useState("");
+  const {token} = useReviewerSession();
+  return token ? <PricingWorkspace/> : <ReviewerLogin/>;
+}
+
+function PricingWorkspace() {
+  const {token, rejectToken} = useReviewerSession();
+  const [query, setQuery] = useState("");
   const [items, setItems] = useState<PriceEvidence[]>([]);
   const [visibleCount, setVisibleCount] = useState(20);
   const [archiveState, setArchiveState] = useState<"active"|"archived">("active");
@@ -124,14 +128,16 @@ export default function PricingReviewPage() {
   const [notice, setNotice] = useState("");
 
   const apiFetch = useCallback(async (url: string, init: RequestInit = {}) => {
-    return fetch(url, {
+    const response = await fetch(url, {
       ...init,
       headers: {
         ...((init.headers || {}) as Record<string, string>),
         Authorization: `Bearer ${token}`,
       },
     });
-  }, [token]);
+    if (response.status === 401) rejectToken();
+    return response;
+  }, [token, rejectToken]);
 
   const load = useCallback(async () => {
     if (!token) return;
@@ -286,35 +292,33 @@ export default function PricingReviewPage() {
     }
   }
 
-  if (!token) {
-    return <main className="admin-shell modern-admin login-shell"><div className="login-card glass-panel"><div className="brand-mark"><BrandMark/></div><p className="overline">WAYLANTA / PRICE REVIEW</p><h1>Welcome back.</h1><p>Sign in to review extracted prices and their sources.</p>{error&&<div className="modern-alert error" role="alert">{error}</div>}<form onSubmit={event=>{event.preventDefault();setError("");setToken(tokenInput.trim());}}><label htmlFor="price-review-token">Reviewer token</label><input id="price-review-token" type="password" autoComplete="off" value={tokenInput} onChange={event=>setTokenInput(event.target.value)} placeholder="Enter your reviewer token" required/><button className="modern-btn primary" type="submit">Sign in →</button></form><small>Your token stays in this page’s memory and is cleared when you sign out or reload.</small><Link className="pricing-login-back" href="/admin">← Back to admin</Link></div></main>;
-  }
+  const search = query.trim().toLocaleLowerCase("en-GB");
+  const matching = items.filter(row => !search || [row.service_name, row.source_name, row.provider_id,
+    row.branch_id, row.id].some(value => String(value ?? "").toLocaleLowerCase("en-GB").includes(search)));
+  const shown = matching.slice(0, visibleCount);
 
   return (
-    <main className="pricing-workspace modern-pricing">
-      <aside className="modern-sidebar pricing-sidebar"><Link className="modern-brand" href="/admin"><span className="brand-mark"><BrandMark/></span><span>Waylanta<small>ADMIN WORKSPACE</small></span></Link><span className="nav-label">WORKSPACE</span><nav aria-label="Admin navigation"><Link href="/admin">◫ <span>Overview</span></Link><Link href="/admin#activity">◷ <span>Activity</span></Link><Link href="/admin#exceptions">◇ <span>Review queues</span></Link><Link href="/admin/pricing" className="nav-active">▤ <span>Price review</span></Link></nav><div className="sidebar-footer">Price evidence <small>Directory management</small></div></aside>
-      <div className="pricing-main"><div className="pricing-topbar"><span>WORKSPACE <b>/</b> PRICE REVIEW</span><Link href="/admin">← Back to overview</Link></div><div className="pricing-content">
-      <header className="admin-header">
-        <div>
-          <p className="eyebrow">WAYLANTA ADMIN · PRICE EVIDENCE</p>
-          <h1>Verify extracted prices</h1>
-          <p>Rule extraction is a research aid, not verification. Open the provider source and confirm the service, amount, price basis and any stated inclusions or exclusions before approving.</p>
-        </div>
+    <AdminWorkspace section="pricing" refresh={() => void load()}
+      description="Check the provider source, service, amount and price basis before approving an extract.">
+      <div className="pricing-workspace">
+      <div className="pricing-tools">
         <div className="provider-actions">
-          <button className="primary-button" onClick={() => void reprocessAllEligible()} disabled={reprocessingAll || runningBatch}>
+          <button className="secondary-button" onClick={() => void reprocessAllEligible()} disabled={reprocessingAll || runningBatch}>
             {reprocessingAll ? "Queueing all eligible candidates…" : "Reprocess all eligible candidates"}
           </button>
           <button className="primary-button" onClick={() => void runNextBatch()} disabled={runningBatch}>
             {runningBatch ? "Queueing batch…" : "Run next price batch (20)"}
           </button>
-          <button className="secondary-button" onClick={() => void load()}>Refresh</button>
-          <button className="secondary-button" onClick={() => { setToken(""); setTokenInput(""); setItems([]); }}>Sign out</button>
-          <Link className="secondary-button" href="/admin">Back to admin</Link>
         </div>
-      </header>
-      {error && <div className="alert alert-error">{error}</div>}
-      {notice && <div className="alert alert-success">{notice}</div>}
-      <section className="admin-card">
+      </div>
+      {error && <div className="alert alert-error" role="alert">{error}</div>}
+      {notice && <div className="alert alert-success" role="status">{notice}</div>}
+      <nav className="workspace-jump" aria-label="Price review sections">
+        <a href="#price-evidence">Price evidence</a>
+        <a href="#source-approvals">Source approvals</a>
+        <a href="#price-checks">Recent checks</a>
+      </nav>
+      <section id="price-evidence" className="admin-card glass-panel">
         <div className="card-heading">
           <div>
             <h2>Pending extracted prices</h2>
@@ -322,48 +326,56 @@ export default function PricingReviewPage() {
           </div>
           <span className="count-chip">{items.length} {archiveState==="active"?"awaiting review":"archived"}</span>
         </div>
-        <div className="price-review-view"><label>View <select value={archiveState} onChange={event=>{setArchiveState(event.target.value as "active"|"archived");setSelectedPrices([]);setArchiveReason("");setVisibleCount(20);}}><option value="active">Active prices</option><option value="archived">Archived prices</option></select></label><small>Archiving only hides a price from this review list. It does not approve, reject or change its public visibility.</small></div>
-        {items.length === 0 ? (
-          <div className="empty-state"><strong>{archiveState==="active"?"No pending prices":"No archived prices"}</strong><p>{archiveState==="active"?"Extracted prices will appear here when eligible candidates complete enrichment.":"Archived price evidence will appear here."}</p></div>
+        <div className="price-review-view"><label>View <select value={archiveState} onChange={event=>{setArchiveState(event.target.value as "active"|"archived");setSelectedPrices([]);setArchiveReason("");setVisibleCount(20);}}><option value="active">Active prices</option><option value="archived">Archived prices</option></select></label><label>Search loaded prices <input type="search" value={query} placeholder="Service, source or record ID" onChange={event=>{
+          setQuery(event.target.value); setVisibleCount(20); setSelectedPrices([]);
+        }}/></label><small>Archiving only hides a price from this review list. It does not approve, reject or change its public visibility.</small></div>
+        {matching.length === 0 ? (
+          <div className="empty-state"><strong>{search?"No matching prices":archiveState==="active"?"No pending prices":"No archived prices"}</strong><p>{search?"Try a different service, source or record ID.":archiveState==="active"?"Extracted prices will appear here when eligible candidates complete enrichment.":"Archived price evidence will appear here."}</p></div>
         ) : (
-          <><div className="pricing-bulk"><label><input type="checkbox" checked={items.slice(0,visibleCount).every(row=>selectedPrices.includes(row.id))} onChange={event=>setSelectedPrices(event.target.checked?items.slice(0,visibleCount).map(row=>row.id):[])}/> Select all shown</label><span>{selectedPrices.length} selected</span><label className="pricing-sr-only" htmlFor="price-archive-reason">Reason for this action</label><input id="price-archive-reason" value={archiveReason} onChange={event=>setArchiveReason(event.target.value)} placeholder="Reason for this action" maxLength={1000}/><button type="button" className="secondary-button" disabled={archiveBusy||!selectedPrices.length||archiveReason.trim().length<3} onClick={()=>void updateArchive()}>{archiveBusy?"Saving…":archiveState==="active"?"Archive selected":"Restore selected"}</button></div><div className="provider-list">
-            {items.slice(0, visibleCount).map((row) => {
+          <><div className="pricing-bulk"><label><input type="checkbox" checked={shown.every(row=>selectedPrices.includes(row.id))} onChange={event=>setSelectedPrices(event.target.checked?shown.map(row=>row.id):[])}/> Select all shown</label><span>{selectedPrices.length} selected</span><label className="pricing-sr-only" htmlFor="price-archive-reason">Reason for this action</label><input id="price-archive-reason" disabled={!selectedPrices.length} value={archiveReason} onChange={event=>setArchiveReason(event.target.value)} placeholder="Reason for this action" maxLength={1000}/><button type="button" className="secondary-button" disabled={archiveBusy||!selectedPrices.length||archiveReason.trim().length<3} onClick={()=>void updateArchive()}>{archiveBusy?"Saving…":archiveState==="active"?"Archive selected":"Restore selected"}</button></div><div className="provider-list">
+            {shown.map((row) => {
               const provenance = row.evidence_payload?.provenance || {};
               return (
                 <article className="provider-row price-review-row" key={row.id}>
                   <input type="checkbox" className="price-review-select" aria-label={`Select ${row.service_name} for ${row.source_name}`} checked={selectedPrices.includes(row.id)} onChange={event=>setSelectedPrices(event.target.checked?[...selectedPrices,row.id]:selectedPrices.filter(id=>id!==row.id))}/>
-                  <div className="provider-info">
-                    <strong>{row.service_name}</strong><span>{row.source_name}</span>
-                    {row.archive && <small>Archived by {row.archive.actor}: {row.archive.reason}</small>}
-                    {row.option_group_name && <span>Option: {row.option_group_name}</span>}
-                    <span>{formatAmount(row)} · {row.service_category.replace(/_/g, " ")} · {row.fee_type.replace(/_/g, " ")}</span>
-                    <small>Provider #{row.provider_id} · Branch {row.branch_id ?? "provider-wide"} · Overture candidate #{provenance.overture_candidate_id ?? "not linked"} · GERS {provenance.gers_id ?? "not recorded"}</small>
-                    <small>{provenance.extraction_method || "manual capture"} · Parser {provenance.parser_version || "not recorded"} · Confidence {typeof provenance.extraction_confidence === "number" ? `${Math.round(provenance.extraction_confidence * 100)}%` : "not supplied"} · Retrieved {new Date(row.source_retrieved_at).toLocaleString("en-GB")}</small>
-                    {provenance.source_format && <small>Source format: {provenance.source_format}{provenance.source_page_number ? ` · PDF page ${provenance.source_page_number}` : ""}</small>}
-                    <small>Review needed: {row.review_status === "auto_approved" ? "The automatic check has expired; re-run enrichment to refresh the source." : row.review_notes || exceptionReasons[row.evidence_payload?.automatic_decision?.reason || ""] || "This price has not yet been assessed against the current automatic rules."}</small>
+                  <div className="price-evidence-content">
+                    <div className="price-extract">
+                      <strong>{row.service_name}</strong>
+                      <span>{row.source_name}</span>
+                      <div className="price-amount">{formatAmount(row)}</div>
+                      <small>{row.service_category.replace(/_/g, " ")} · {row.fee_type.replace(/_/g, " ")}</small>
+                      {row.option_group_name && <small>Option: {row.option_group_name}</small>}
+                      {row.archive && <small>Archived by {row.archive.actor}: {row.archive.reason}</small>}
+                      <p className="price-review-reason">{row.review_status === "auto_approved" ? "The automatic check has expired. Re-run enrichment to refresh the source." : row.review_notes || exceptionReasons[row.evidence_payload?.automatic_decision?.reason || ""] || "This price needs a manual evidence check."}</p>
+                    </div>
                     <div className="review-note">
                       <strong>Source quotation</strong>
-                      <p>“{row.evidence_excerpt || "No quotation supplied"}”</p>
-                      <p><strong>Source:</strong> {row.source_name} · permission record #{row.source_permission_id ?? provenance.source_permission_id ?? "not recorded"}</p>
-                      <p><strong>Source hash:</strong> {row.evidence_sha256}</p>
+                      <blockquote>{row.evidence_excerpt || "No quotation supplied"}</blockquote>
+                      <small>{provenance.source_format?.toUpperCase() || "Source"}{provenance.source_page_number ? " · page " + provenance.source_page_number : ""} · Retrieved {new Date(row.source_retrieved_at).toLocaleDateString("en-GB")}</small>
                       <a href={row.source_url} target="_blank" rel="noreferrer">Open cited price source ↗</a>
                     </div>
+                    <details className="price-technical">
+                      <summary>Technical details</summary>
+                      <p>Provider #{row.provider_id} · Branch {row.branch_id ?? "provider-wide"} · Candidate #{provenance.overture_candidate_id ?? "not linked"} · GERS {provenance.gers_id ?? "not recorded"}</p>
+                      <p>{provenance.extraction_method || "manual capture"} · Parser {provenance.parser_version || "not recorded"} · Confidence {typeof provenance.extraction_confidence === "number" ? Math.round(provenance.extraction_confidence * 100) + "%" : "not supplied"}</p>
+                      <p>Source permission #{row.source_permission_id ?? provenance.source_permission_id ?? "not recorded"} · Source hash <code>{row.evidence_sha256}</code></p>
+                    </details>
                   </div>
-                  <div className="provider-actions price-review-actions">
-                    <span className="status-pill status-needs_review">{row.review_status === "requires_update" ? "Source needs updating" : row.review_status === "auto_approved" ? "Automatic check expired" : "Rule-extracted · Not verified"}</span>
-                    {archiveState === "active" && <><button className="primary-button" disabled={busyId === row.id} onClick={() => void decide(row, "approved")}>
+                  <div className="price-review-decision">
+                    <span className="price-evidence-status">{row.review_status === "requires_update" ? "Source needs updating" : row.review_status === "auto_approved" ? "Automatic check expired" : "Rule-extracted · Not verified"}</span>
+                    {archiveState === "active" && <div className="price-decision-buttons"><button className="price-approve" disabled={busyId === row.id} onClick={() => void decide(row, "approved")}>
                       {busyId === row.id ? "Saving…" : "Approve as verified"}
                     </button>
-                    <button className="secondary-button" disabled={busyId === row.id} onClick={() => void decide(row, "rejected")}>Reject price</button></>}
+                    <button className="price-reject" disabled={busyId === row.id} onClick={() => void decide(row, "rejected")}>Reject price</button></div>}
                   </div>
                 </article>
               );
             })}
-            {items.length > 20 && <div className="pricing-pagination"><span>Showing {Math.min(visibleCount, items.length)} of {items.length}</span>{visibleCount < items.length && <button type="button" className="secondary-button" onClick={()=>setVisibleCount(count=>count+20)}>Show more</button>}{visibleCount > 20 && <button type="button" className="secondary-button" onClick={()=>{setVisibleCount(20);setSelectedPrices([]);}}>Show fewer</button>}</div>}
+            {matching.length > 20 && <div className="pricing-pagination"><span>Showing {Math.min(visibleCount, matching.length)} of {matching.length}</span>{visibleCount < matching.length && <button type="button" className="secondary-button" onClick={()=>setVisibleCount(count=>count+20)}>Show more</button>}{visibleCount > 20 && <button type="button" className="secondary-button" onClick={()=>{setVisibleCount(20);setSelectedPrices([]);}}>Show fewer</button>}</div>}
           </div></>
         )}
       </section>
-      <section className="admin-card">
+      <section id="source-approvals" className="admin-card glass-panel">
         <div className="card-heading">
           <div>
             <h2>Provider website source approvals</h2>
@@ -426,7 +438,7 @@ export default function PricingReviewPage() {
         </div>
         </details>
       </section>
-      <section className="admin-card">
+      <section id="price-checks" className="admin-card glass-panel">
         <div className="card-heading">
           <div>
             <h2>Recent price checks</h2>
@@ -459,7 +471,7 @@ export default function PricingReviewPage() {
         )}
       </section>
       <footer className="admin-footnote">Approval changes only this price evidence record. It does not alter provider identity, branch information or provider publication status.</footer>
-      </div></div>
-    </main>
+      </div>
+    </AdminWorkspace>
   );
 }

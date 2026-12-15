@@ -93,14 +93,20 @@ def test_location_review_requires_reviewer_and_displays_only_recorded_evidence()
             payload = {"location_type": "head_office", "source_url": "https://example.org/contact", "evidence_excerpt": "Head office at this address", "review_notes": "Official contact page identifies the head office."}
             assert client.get(f"/api/v1/directory/branches/{branch_id}").json()["location_review"] is None
             assert client.post(path, json=payload).status_code == 401
+            queue = "/api/v1/providers/branches/location-worklist"
+            assert client.get(queue).status_code == 401
             app.dependency_overrides[require_identity_reviewer] = lambda: "reviewer"
+            assert [item["id"] for item in client.get(queue).json()["items"]] == [branch_id]
             assert client.post(path, json=payload).status_code == 201
+            assert client.get(queue).json()["items"] == []
+            assert client.get(queue, params={"branch_id": branch_id}).json()["items"][0]["review"]["type"] == "head_office"
             detail = client.get(f"/api/v1/directory/branches/{branch_id}").json()
             assert detail["status"] == "published" and detail["location_review"]["type"] == "head_office"
             assert detail["location_review"]["source_url"] == "https://example.org/contact"
             results = client.get("/api/v1/directory/search", params={"q": "London"}).json()["items"]
             assert results[0]["location_review"]["type"] == "head_office"
             assert client.post(path, json={**payload,"location_type":"unknown"}).status_code == 201
+            assert [item["id"] for item in client.get(queue).json()["items"]] == [branch_id]
             assert client.get(f"/api/v1/directory/branches/{branch_id}").json()["location_review"]["type"] == "unknown"
     finally:
         app.dependency_overrides.pop(get_db, None)
