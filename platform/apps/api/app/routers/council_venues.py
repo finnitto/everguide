@@ -9,7 +9,7 @@ from sqlalchemy import exists, func, or_, text
 from sqlalchemy.orm import Session
 
 from app.candidate_quality import normalise_postcode, normalise_text
-from app.council_venues import COUNCIL_VENUE_SOURCE, VENUE_TYPES, CouncilVenueInput, venue_name_key, verify_council_venue
+from app.council_venues import COUNCIL_VENUE_SOURCE, VENUE_TYPES, CouncilVenueInput, clean_venue_name, venue_name_key, verify_council_venue
 from app.database import get_db
 from app.identity_review_auth import require_identity_reviewer
 from app.models import AuditEvent, Branch, OvertureCandidate, Provider, SourceObservation
@@ -104,7 +104,7 @@ def publish_council_venue(payload: CouncilVenuePublish, reviewer: str = Depends(
     return publish_verified_council_venue(db, venue, actor=reviewer, preview_fingerprint=payload.preview_fingerprint)
 
 
-def publish_verified_council_venue(db, venue, *, actor, preview_fingerprint=None):
+def publish_verified_council_venue(db, venue, *, actor, preview_fingerprint=None, additional_evidence=False):
     """Persist a live-verified venue through either configured publication path."""
     # Share the directory publication lock with the Overture workflow.
     if db.get_bind().dialect.name == "postgresql":
@@ -115,6 +115,15 @@ def publish_verified_council_venue(db, venue, *, actor, preview_fingerprint=None
             branch_id=branch.id, source_type=COUNCIL_VENUE_SOURCE, review_status="accepted",
         ).order_by(SourceObservation.id.desc()).first()
         prior = (latest.observed_data or {}) if latest else {}
+        old_venue = prior.get("venue")
+        if (additional_evidence and old_venue and old_venue["authority"] == venue["authority"]
+                and (old_venue["postcode"] == venue["postcode"] or not venue["postcode"])
+                and old_venue["address_line_1"].casefold() == venue["address_line_1"].casefold()):
+            # A service page can corroborate one activity at a shared venue.
+            # Keep the prior source for every service already verified there.
+            venue = {**old_venue, "name": clean_venue_name(old_venue["name"]),
+                     "services": {**venue["services"], **old_venue["services"]},
+                     "service_sources": {**venue["service_sources"], **old_venue["service_sources"]}}
         if (latest and branch.status == provider.status == "published"
                 and prior.get("venue")
                 and (preview_fingerprint is None or prior.get("preview_fingerprint") == preview_fingerprint)
@@ -132,6 +141,11 @@ def publish_verified_council_venue(db, venue, *, actor, preview_fingerprint=None
         db.flush()
         branch = Branch(provider_id=provider.id)
         db.add(branch)
+    elif additional_evidence and old_venue and old_venue["name"] != venue["name"]:
+        if provider.trading_name == old_venue["name"]:
+            provider.trading_name = venue["name"]
+        if provider.display_name == old_venue["name"]:
+            provider.display_name = venue["name"]
 
     provider.status = "published"
     branch.status = "published"

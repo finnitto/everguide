@@ -68,7 +68,14 @@ def _provider_host_key(host: str) -> str:
     return normalized[4:] if normalized.startswith("www.") else normalized
 
 
-def _get_with_safe_redirects(url: str, limit: int, max_redirects: int):
+def council_website_host_key(host):
+    normalized = _provider_host_key(host)
+    if normalized.startswith("new.") and len(normalized.split(".")) == 4 and normalized.endswith(".gov.uk"):
+        return normalized.removeprefix("new.")
+    return normalized
+
+
+def _get_with_safe_redirects(url: str, limit: int, max_redirects: int, *, host_key=_provider_host_key):
     """Follow a bounded same-provider HTTPS redirect chain, validating every hop."""
     current_url = url
     visited = {urllib.parse.urldefrag(current_url)[0]}
@@ -89,7 +96,7 @@ def _get_with_safe_redirects(url: str, limit: int, max_redirects: int):
         except (TypeError, ValueError) as exc:
             return code, headers, b"", current_url, redirects_followed, f"unsafe_redirect_destination: {str(exc)[:240]}"
 
-        if _provider_host_key(current_host) != _provider_host_key(destination_host):
+        if host_key(current_host) != host_key(destination_host):
             return code, headers, b"", current_url, redirects_followed, "cross_domain_redirect_requires_review"
         normalized_destination = urllib.parse.urldefrag(destination)[0]
         if normalized_destination in visited:
@@ -253,7 +260,29 @@ def _extract_related_business_data(decoded: str, checked_url: str) -> list[dict]
     return results
 
 
-def _extract_place_page_evidence(decoded: str) -> list[dict]:
+def _extract_council_map_links(markup):
+    links = []
+    for href in re.findall(r"""href=["'](https://[^"']+)["']""", markup, re.I):
+        url = html.unescape(href)
+        parts = urllib.parse.urlsplit(url)
+        if ((parts.hostname in ("www.google.com", "www.google.co.uk", "maps.google.com", "maps.google.co.uk")
+                and (parts.path.startswith("/maps") or (parts.path == "/" and parts.hostname.startswith("maps."))))
+                or parts.hostname in {"www.openstreetmap.org", "openstreetmap.org", "www.bing.com"}):
+            links.append(url)
+    return list(dict.fromkeys(links))[:50]
+
+
+def _council_address_line(markup):
+    candidates = []
+    for raw in re.findall(r'<(?:p|address)\b[^>]*>(.*?)</(?:p|address)\s*>', markup, re.I | re.S):
+        line = re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', raw))).strip()
+        if len(line) <= 180 and re.search(r'\b(?:road|street|lane|drive|avenue|way|hill|close)\b', line, re.I):
+            if ',' in line or re.match(r'^address\s*:', line, re.I):
+                candidates.append(line)
+    return candidates[0] if len(set(candidates)) == 1 else None
+
+
+def _extract_place_page_evidence(decoded: str, *, council=False) -> list[dict]:
     """Extract a named place and postcode only from the same headed section."""
     clean = re.sub(r'<(script|style|noscript)\b[^>]*>.*?</\1\s*>', ' ', decoded, flags=re.I | re.S)
     sections = re.split(r'(<h[1-3]\b[^>]*>.*?</h[1-3]\s*>)', clean, flags=re.I | re.S)
@@ -263,10 +292,22 @@ def _extract_place_page_evidence(decoded: str) -> list[dict]:
         heading = re.sub(r'\s+', ' ', heading).strip()
         if not re.search(r'\b(?:cemetery|crematorium|burial ground)\b', heading, re.I):
             continue
-        section = html.unescape(re.sub(r'<[^>]+>', ' ', sections[index + 1][:8000]))
+        markup = sections[index + 1][:8000]
+        section = html.unescape(re.sub(r'<[^>]+>', ' ', markup))
         postcodes = {re.sub(r'\s+', '', p.upper()) for p in re.findall(r'\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b', section, re.I)}
-        if len(postcodes) <= 1:
-            evidence.append({'name': heading[:240], 'postcode': next(iter(postcodes), ''), 'address_text': re.sub(r'\s+', ' ', section).strip()[:800], 'source_type': 'operator_page_section'})
+        entry = {'name': heading[:240], 'postcode': next(iter(postcodes), '') if len(postcodes) <= 1 else '',
+                 'address_text': re.sub(r'\s+', ' ', section).strip()[:800], 'source_type': 'operator_page_section'}
+        if council:
+            links = _extract_council_map_links(markup)
+            if links:
+                entry['map_links'] = links
+            address_line = _council_address_line(markup)
+            if address_line:
+                entry['map_address_text'] = address_line
+                if links and not any(code in re.sub(r'\s+', '', address_line.upper()) for code in postcodes):
+                    entry['postcode'] = ''
+        if len(postcodes) <= 1 or (council and entry.get('map_links')):
+            evidence.append(entry)
     # Council pages frequently list several places in a table. Only extract
     # a name and postcode from the same first cell, never from adjacent rows.
     for row in re.findall(r'<tr\b[^>]*>.*?</tr\s*>', clean, re.I | re.S)[:500]:
@@ -288,7 +329,12 @@ def _extract_place_page_evidence(decoded: str) -> list[dict]:
         combined = (cell[len(name):].strip(' ,') + ' ' + address_cell).strip(' ,')
         postcodes = {re.sub(r'\s+', '', p.upper()) for p in re.findall(r'\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b', cell + ' ' + address_cell, re.I)}
         if len(postcodes) <= 1:
-            evidence.append({'name': name[:240], 'postcode': next(iter(postcodes), ''), 'address_text': combined[:500], 'source_type': 'operator_table_row'})
+            service_text = re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', ' '.join(cells[2:])))).strip()
+            entry = {'name': name[:240], 'postcode': next(iter(postcodes), ''), 'address_text': combined[:500],
+                     'source_type': 'operator_table_row'}
+            if service_text:
+                entry['service_text'] = service_text[:500]
+            evidence.append(entry)
     for item in re.findall(r'<li\b[^>]*>(.*?)</li\s*>', clean, re.I | re.S)[:300]:
         line = re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', item))).strip()
         name, separator, address = line.partition(',')
@@ -298,6 +344,29 @@ def _extract_place_page_evidence(decoded: str) -> list[dict]:
             if len(postcodes) <= 1:
                 evidence.append({'name': name[:240], 'postcode': postcodes[0].upper() if postcodes else '',
                                  'address_text': address.strip()[:500], 'source_type': 'operator_table_row'})
+    if council:
+        for label, listing in re.findall(
+            r'<p\b[^>]*>((?:(?!</p\s*>).)*)</p\s*>\s*<[uo]l\b[^>]*>(.*?)</[uo]l\s*>', clean, re.I | re.S,
+        ):
+            scope = re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', label))).strip()
+            if not re.fullmatch(
+                r"(?:the following|[A-Za-z]+|\d+) cemeteries are (?:currently )?"
+                r"(?:in use|open for (?:new )?burials|operational)(?: in [A-Za-z .-]+)?:"
+                r"|(?:our |the council.s )?(?:currently )?(?:active|operational) cemeteries:",
+                scope, re.I,
+            ):
+                continue
+            for raw in re.findall(r'<li\b[^>]*>(.*?)</li\s*>', listing, re.I | re.S):
+                row = re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', raw))).strip()
+                name, _, address = row.partition(',')
+                address = address.strip()
+                if not address or re.search(r'\b(?:contact|parish council|churchyard)\b', row, re.I):
+                    continue
+                code = re.search(r'\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b', address, re.I)
+                evidence.append({"name": name if re.search(r'\b(?:cemetery|burial ground)\b', name, re.I)
+                                 else f"{name} Cemetery", "postcode": code[0] if code else "",
+                                 "address_text": address, "service_text": scope,
+                                 "source_type": "council_active_venue_list"})
     return evidence[:100]
 
 
@@ -307,10 +376,11 @@ def _extract_place_links(decoded: str, checked_url: str) -> list[dict]:
     links = []
     for href, label in re.findall(r'<a\b[^>]*href=["\']([^"\']+)["\'][^>]*>(.*?)</a\s*>', decoded, re.I | re.S):
         label = re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', label))).strip()
-        if not re.search(r'\b(?:cemeter(?:y|ies)|crematori(?:um|a)|cremations?|burial(?: grounds?)?|bereavement)\b', label, re.I):
-            continue
         url = urllib.parse.urldefrag(urllib.parse.urljoin(checked_url, html.unescape(href)))[0]
         parsed = urllib.parse.urlsplit(url)
+        if not re.search(r'\b(?:cemeter(?:y|ies)|crematori(?:um|a)|cremations?|burials?|bereavement|deaths|funerals)\b',
+                         label + " " + parsed.path.replace("_", " "), re.I):
+            continue
         if parsed.scheme == 'https' and (parsed.hostname or '').lower().removeprefix('www.') == host:
             links.append({'name': label[:240], 'url': url[:1000]})
     return links[:50]
@@ -379,9 +449,14 @@ def _extract_named_postal_blocks(decoded):
         lines = [line for line in lines if line]
         for i, line in enumerate(lines[:12]):
             if i >= 3 and re.fullmatch(r'[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}', line, re.I):
-                name, street, town = lines[i-3:i]
-                if max(map(len, (name, street, town))) <= 120:
-                    results.append(dict(name=name, street=street, town=town, postcode=line))
+                for width in (3, 4):
+                    if i < width:
+                        continue
+                    name, street, town, *county = lines[i-width:i]
+                    if (max(map(len, (name, street, town))) <= 120
+                            and (not county or re.search(r"\b(?:cemetery|crematorium|burial ground)\b", name, re.I))):
+                        results.append(dict(name=name, street=street, town=town, postcode=line,
+                                            address_text=" ".join([street, town, *county, line])))
     return results[:25]
 
 
@@ -480,6 +555,7 @@ def verify_candidate(url: str, *, read_cemetery_document=False, read_council_tex
     max_redirects = int(getattr(settings, "website_max_redirects", DEFAULT_MAX_REDIRECTS))
     max_redirects = max(0, min(max_redirects, 5))
     current_url = url
+    host_key = council_website_host_key if read_council_text else _provider_host_key
     visited = {urllib.parse.urldefrag(current_url)[0]}
     redirects_followed = 0
 
@@ -487,7 +563,7 @@ def verify_candidate(url: str, *, read_cemetery_document=False, read_council_tex
         parsed, _ = _validate_public_https(current_url)
         origin = f"https://{parsed.netloc}"
         robots_status, _, robots_body, robots_url, _, robots_issue = _get_with_safe_redirects(
-            origin + "/robots.txt", 65536, max_redirects,
+            origin + "/robots.txt", 65536, max_redirects, host_key=host_key,
         )
         if robots_issue:
             raise ValueError(f"robots.txt redirect could not be safely checked ({robots_issue}); page was not fetched.")
@@ -522,7 +598,7 @@ def verify_candidate(url: str, *, read_cemetery_document=False, read_council_tex
                         "page_title": None, "robots_allowed": True, "content_sha256": None,
                         "redirect_count": redirects_followed,
                         "detail": f"Unsafe redirect destination was not fetched: {str(exc)[:240]}"}
-            if _provider_host_key(current_host) != _provider_host_key(destination_host):
+            if host_key(current_host) != host_key(destination_host):
                 return {"status": "redirect_requires_review", "final_url": current_url,
                         "http_status": code, "content_type": headers.get("Content-Type"),
                         "page_title": None, "robots_allowed": True, "content_sha256": None,
@@ -602,9 +678,45 @@ def verify_candidate(url: str, *, read_cemetery_document=False, read_council_tex
     if read_council_text and final.hostname and final.hostname.endswith(".gov.uk"):
         clean = re.sub(r'<(script|style|noscript)\b[^>]*>.*?</\1\s*>', ' ', decoded, flags=re.I | re.S)
         result["council_text"] = html.unescape(re.sub(r"<[^>]+>", " ", clean))
-        result["council_map_links"] = [
-            html.unescape(href) for href in re.findall(r'href=["\'](https://[^"\']+)["\']', clean, re.I)
-            if urllib.parse.urlsplit(html.unescape(href)).hostname in ("www.google.com", "www.google.co.uk")
-            and "/maps/place/" in href
-        ][:50]
+        main = re.search(r"<main\b[^>]*>(.*?)</main\s*>", clean, re.S | re.I)
+        main = main[1] if main else clean
+        main = re.sub(r'<(nav|footer|aside)\b[^>]*>.*?</\1\s*>', ' ', main, flags=re.I | re.S)
+        result["council_main_text"] = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", main))).strip()
+        heading = re.search(r"<h1\b[^>]*>(.*?)</h1\s*>", main, re.S | re.I)
+        if heading:
+            result["council_main_heading"] = html.unescape(re.sub(r"<[^>]+>", " ", heading[1])).strip()
+        result["council_map_links"] = _extract_council_map_links(main)
+        map_hrefs = re.findall(r"""(?:href|src)=["']([^"']+)["']""", main, re.I)
+        result["council_map_references"] = any(
+            re.search(r"maps?\.app\.goo\.gl|goo\.gl/maps|what3words\.com|maps?[^/]*\.pdf|arcgis\.com", link, re.I)
+            for link in map_hrefs
+        )
+        result["council_gis_links"] = list(dict.fromkeys(
+            urllib.parse.urljoin(current_url, html.unescape(link)) for link in map_hrefs
+            if re.search(r"geojson|(?:FeatureServer|MapServer)(?:/|\?|$)|/datasets/[a-f0-9]{32}_\d", link, re.I)
+        ))[:30]
+        entries = _extract_place_page_evidence(main, council=True)
+        # A dedicated venue often puts its address below an unlabelled-as-venue
+        # "Location" or "Contact" subheading.
+        heading_text = result.get("council_main_heading", "")
+        if (result["council_map_links"] and re.search(r'\b(?:cemetery|crematorium|burial ground)\b', heading_text, re.I)
+                and all(entry["name"].casefold() == heading_text.casefold() for entry in entries)):
+            if address := _council_address_line(main):
+                codes = {re.sub(r'\s+', '', code.upper()) for code in re.findall(
+                    r'\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b', address, re.I)}
+                entries.append({"name": heading_text, "address_text": address,
+                                "postcode": next(iter(codes)) if len(codes) == 1 else "",
+                                "source_type": "operator_page_section"})
+        if re.search(r"\b(?:cemetery|crematorium|burial ground)\b", heading_text, re.I):
+            labelled = re.findall(
+                r"<h[2-4]\b[^>]*>\s*Address\s*</h[2-4]\s*>(.*?)(?=<h[1-4]\b|$)", main, re.I | re.S,
+            )
+            if len(labelled) == 1:
+                address = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", labelled[0]))).strip()
+                if 5 <= len(address) <= 180 and "," in address:
+                    codes = re.findall(r"\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b", address, re.I)
+                    entries.append({"name": heading_text, "address_text": address,
+                                    "postcode": codes[0] if len(codes) == 1 else "",
+                                    "source_type": "council_labelled_venue_address"})
+        result["council_venue_entries"] = entries
     return result

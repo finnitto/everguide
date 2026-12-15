@@ -1,9 +1,10 @@
 "use client";
 import {useEffect, useRef, useState} from "react";
+import CandidatePublicationStatus from "./CandidatePublicationStatus";
 
 type Evidence = {
   id: number; candidate_name: string; postcode?: string; gers_id: string;
-  outcome: string; branch_id?: number | null; overture_website_url?: string;
+  outcome: string; listing_status?: string; branch_id?: number | null; overture_website_url?: string;
   first_party_evidence?: {website_url?: string; identity_evidence_status?: string;
   extracted_identity_evidence?: {name?: string; street?: string; town?: string; postcode?: string; telephone?: string}; independent_place_identity?: {
     status?: string; authority?: string; detail?: string; source_url?: string;
@@ -56,9 +57,9 @@ export default function ListingEvidenceDrawer({candidate, request, close}: {
         <dl><dt>Candidate postcode</dt><dd>{candidate.postcode || "Not recorded"}</dd>
           <dt>Assessment outcome</dt><dd>{display(candidate.outcome)}</dd>
           <dt>GERS ID</dt><dd><code>{candidate.gers_id}</code></dd></dl>
-        {candidate.assessment?.reasons && <p>{display(candidate.assessment.reasons)}</p>}
-        {!!candidate.assessment?.publication_gate?.reasons?.length &&
-          <ul>{candidate.assessment.publication_gate.reasons.map((reason, index) => <li key={index}>{display(reason)}</li>)}</ul>}
+        {candidate.listing_status === "published"
+          ? candidate.assessment?.reasons && <p>{display(candidate.assessment.reasons)}</p>
+          : <CandidatePublicationStatus assessment={candidate.assessment} outcome={candidate.outcome}/>}
         <Source url={candidate.first_party_evidence?.website_url || candidate.overture_website_url}>Open source website</Source>
         {extracted && <div className="drawer-council"><h4>Extracted website details</h4>
           <dl><dt>Name</dt><dd>{extracted.name || "Not recorded"}</dd>

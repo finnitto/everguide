@@ -1,7 +1,9 @@
 """Council publication lane for the new-listing workflow."""
 
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
+from http.client import HTTPException as HTTPTransportError
 
 from fastapi import HTTPException
 
@@ -9,6 +11,8 @@ from app.celery_app import celery_app
 from app.config import settings
 from app.council_venues import CouncilVenueInput, council_host, venue_name_key, verify_council_venue
 from app.database import SessionLocal
+from app.council_gis import council_gis_catalogue
+from app.england_council_discovery import discover_authority_venues, english_councils
 from app.models import OvertureImportRun
 from app.website_checks import verify_candidate
 
@@ -104,7 +108,7 @@ def publish_council_sources(self):
         if run and run.status == "completed":
             return {"status": "completed", "run_id": run.id, **run.outcomes}
         if not run:
-            run = OvertureImportRun(celery_task_id=task_id, records_received=len(VENUE_SOURCES), records_processed=0,
+            run = OvertureImportRun(celery_task_id=task_id, records_received=0, records_processed=0,
                                     outcomes={"_meta": {"run_type": "council_venue_publication",
                                                        "ingestion_method": "council_venue_publication"}})
             db.add(run)
@@ -113,27 +117,79 @@ def publish_council_sources(self):
         db.commit()
         run_id = run.id
         results = dict(run.outcomes.get("venues") or {})
+        authorities_done = dict(run.outcomes.get("authorities") or {})
+
+        def record_progress():
+            statuses = [result["status"] for result in results.values()]
+            for result in authorities_done.values():
+                statuses.extend(result.get("venue_statuses", ()))
+            run.records_processed = len(results) + len(authorities_done)
+            run.outcomes = {
+                **run.outcomes, "venues": dict(results), "authorities": dict(authorities_done),
+                "published": statuses.count("published"), "already_published": statuses.count("already_published"),
+                "held": statuses.count("held"),
+            }
+            db.commit()
+
         try:
+            coverage_error = None
+            try:
+                authorities = english_councils()
+            except (OSError, ValueError, HTTPTransportError) as exc:
+                authorities = {}
+                coverage_error = str(exc)[:300]
+            run.records_received = len(VENUE_SOURCES) + len(authorities.keys() | authorities_done.keys())
+            run.outcomes = {**run.outcomes, "authority_directory_error": coverage_error, "authorities_in_scope": len(authorities)}
+            db.commit()
             for name, extract in VENUE_SOURCES.items():
                 if name in results:
                     continue
                 try:
                     venue = verify_council_venue(extract(fetch), verifier=fetch)
                     results[name] = publish_verified_council_venue(db, venue, actor="system:council_publication")
-                except (ValueError, OSError, HTTPException) as exc:
+                except (ValueError, OSError, HTTPTransportError, HTTPException) as exc:
                     db.rollback()
                     results[name] = {"status": "held", "reason": str(exc.detail if isinstance(exc, HTTPException) else exc)[:300]}
-                run.records_processed = len(results)
-                run.outcomes = {**run.outcomes, "venues": results,
-                                "published": sum(result["status"] == "published" for result in results.values()),
-                                "already_published": sum(result["status"] == "already_published" for result in results.values()),
-                                "held": sum(result["status"] == "held" for result in results.values())}
+                record_progress()
+            try:
+                gis_catalogue = council_gis_catalogue()
+            except (OSError, ValueError, HTTPTransportError) as exc:
+                gis_catalogue = {}
+                run.outcomes = {**run.outcomes, "gis_catalogue_error": str(exc)[:300]}
                 db.commit()
-            run.status = "completed"
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                pending = {pool.submit(discover_authority_venues, authority, gis_catalogue=gis_catalogue): code
+                           for code, authority in authorities.items() if code not in authorities_done}
+                for future in as_completed(pending):
+                    code = pending[future]
+                    try:
+                        discovered = future.result()
+                    except (OSError, ValueError, HTTPTransportError) as exc:
+                        discovered = {"pages_checked": 0, "reachable": 0, "venues": [], "reason": str(exc)[:300]}
+                    statuses = []
+                    review_by_name = {tuple(row["key"]): row for row in discovered.get("venue_reviews", [])}
+                    for venue in discovered.pop("venues"):
+                        review = review_by_name.get(venue_name_key(venue["name"]))
+                        try:
+                            result = publish_verified_council_venue(
+                                db, venue, actor="system:council_publication", additional_evidence=True,
+                            )
+                            status = result["status"]
+                        except HTTPException as exc:
+                            db.rollback()
+                            status = "held"
+                            if review is not None:
+                                review.setdefault("publication_blockers", []).append(str(exc.detail)[:240])
+                        statuses.append(status)
+                        if review is not None:
+                            review.setdefault("publication_outcomes", []).append(status)
+                    authorities_done[code] = {**discovered, "name": authorities[code]["name"], "venue_statuses": statuses}
+                    record_progress()
+            run.status = "failed" if coverage_error else "completed"
             run.completed_at = datetime.now(timezone.utc)
-            run.error_message = None
+            run.error_message = coverage_error
             db.commit()
-            return {"status": "completed", "run_id": run_id, **run.outcomes}
+            return {"status": run.status, "run_id": run_id, **run.outcomes}
         except Exception as exc:
             db.rollback()
             run = db.get(OvertureImportRun, run_id)

@@ -18,16 +18,17 @@ export const useReviewerSession = () => useContext(Session);
 export const adminSections = [
   ["overview", "Overview"], ["exceptions", "Listing review"], ["pricing", "Price review"],
   ["locations", "Location review"], ["provider-requests", "Business access"], ["activity", "Run history"],
-  ["coverage", "Directory coverage"],
+  ["jobs", "Jobs"], ["coverage", "Directory coverage"],
 ] as const;
 
 const navGroups = [
-  {label: "Workspace", items: ["overview", "activity", "coverage"]},
+  {label: "Workspace", items: ["overview", "jobs", "activity", "coverage"]},
   {label: "Review", items: ["exceptions", "pricing", "locations", "provider-requests"]},
 ];
 
 const navIcons: Record<string, string> = {
   overview: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  jobs: "M12 4v10m-4-4 4 4 4-4M5 15v5h14v-5",
   activity: "M3 12h4l3-6 4 12 3-6h4",
   coverage: "M4 20h16M7 16v-4m5 4V5m5 11V9",
   exceptions: "M8 5H5v16h14V5h-3M8 3h8v4H8zM8 12h8m-8 4h5",

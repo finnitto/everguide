@@ -242,3 +242,26 @@ def test_funeral_provider_structured_identity_can_mention_cemetery_without_being
     page = '<title>Example Funeral Directors</title><p>We arrange funerals at the local cemetery.</p><script type="application/ld+json">' + json.dumps(record) + '</script>'
     assert website_checks._extract_funeral_provider_data(page)['postcode'] == 'RM17 5LS'
     assert website_checks._extract_funeral_provider_data(page.replace('Example Funeral Directors</title>', 'Local Cemetery</title>')) is None
+
+def test_council_site_migration_rechecks_robots_on_verified_new_host(monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_args, **_kwargs: [
+        (None, None, None, None, ("93.184.216.34", 443))])
+    requests = []
+    destination = "https://new.borough.gov.uk/cemeteries"
+
+    def get(url, _):
+        requests.append(url)
+        if url.endswith("/robots.txt"):
+            return 200, {}, b"", None
+        if url == "https://www.borough.gov.uk/cemeteries":
+            return 301, {}, b"", destination
+        if url == destination:
+            return 200, {"Content-Type": "text/html"}, b"<main><h1>Cemeteries</h1></main>", None
+        raise AssertionError(url)
+
+    monkeypatch.setattr(website_checks, "_get", get)
+    row = website_checks.verify_candidate("https://www.borough.gov.uk/cemeteries", read_council_text=True)
+    assert row["status"] == "reachable"
+    assert row["final_url"] == destination
+    assert requests[-2:] == ["https://new.borough.gov.uk/robots.txt", destination]
+    assert website_checks.verify_candidate("https://www.borough.gov.uk/cemeteries")["status"] == "redirect_requires_review"

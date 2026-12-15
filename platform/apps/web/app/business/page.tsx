@@ -18,8 +18,22 @@ export default function BusinessRequestPage() {
     event.preventDefault();
     setState("sending"); setError("");
     const form = new FormData(event.currentTarget);
-    const values = { ...Object.fromEntries(form.entries()), ...(claim ? { branch_id: claim } : {}) };
     try {
+      const website = String(form.get("business_website") || "").trim();
+      if (website) {
+        let parsed: URL;
+        try {
+          parsed = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(website) ? website : "https://" + website);
+          if (!["https:", "http:"].includes(parsed.protocol) || !parsed.hostname.includes(".")
+            || parsed.username || parsed.password || /[\s\\]/.test(website) || parsed.href.length > 500) throw new Error();
+        } catch {
+          throw new Error("Enter a valid business website, such as www.example.com.");
+        }
+        form.set("business_website", parsed.href);
+      } else {
+        form.delete("business_website");
+      }
+      const values = { ...Object.fromEntries(form.entries()), ...(claim ? { branch_id: claim } : {}) };
       const response = await fetch(`${API}/api/v1/provider-access/requests`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(values),
       });
@@ -41,7 +55,7 @@ export default function BusinessRequestPage() {
       <label className="business-wide">Create a password <span>At least 12 characters</span><input name="password" type="password" minLength={12} maxLength={128} autoComplete="new-password" required /></label>
       <label>Contact telephone <span>Optional</span><input name="contact_telephone" type="tel" maxLength={40} autoComplete="tel" /></label>
       <label>Business postcode <span>Optional</span><input name="business_postcode" maxLength={12} autoComplete="postal-code" /></label>
-      <label className="business-wide">Business website <span>{serviceCategory === "online_memorial" ? "Required for online platforms" : "Optional"}</span><input name="business_website" type="url" maxLength={500} placeholder="https://" required={serviceCategory === "online_memorial"} /></label>
+      <label className="business-wide">Business website <span>{serviceCategory === "online_memorial" ? "Required for online platforms" : "Optional"}</span><input name="business_website" type="text" inputMode="url" autoComplete="url" maxLength={500} placeholder="www.example.com" required={serviceCategory === "online_memorial"} /></label>
       <label className="business-wide">Anything else we should know? <span>Optional</span><textarea name="information" maxLength={2000} rows={4} placeholder="For example, tell us if your business is already listed and which location you would like to claim." /></label>
       {error && <p className="business-wide" role="alert">{error}</p>}
       <button className="journey-nav-action" type="submit" disabled={state === "sending"}>{state === "sending" ? "Sending…" : "Send request"}</button>

@@ -5,11 +5,11 @@ import { FormEvent, useEffect, useState } from "react";
 const API = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
 type RequestRow = {id:number; branch_id:number|null; has_account:boolean; is_new_business:boolean; business_name:string; service_category:string; contact_name:string; contact_email:string; contact_telephone:string|null; business_postcode:string|null; business_website:string|null; information:string|null; status:string; created_at:string};
 
-export default function ProviderRequests({ token }: { token: string }) {
+export default function ProviderRequests({ token, initialView = "action" }: { token: string; initialView?: "action" | "all" }) {
   const [rows, setRows] = useState<RequestRow[]>([]);
   const [error, setError] = useState("");
   const [loaded, setLoaded] = useState(false);
-  const [view, setView] = useState("action");
+  const [view, setView] = useState<string>(initialView);
   const [query, setQuery] = useState("");
   const needsAction = (row: RequestRow) => row.status === "pending" ||
     (row.status === "verified" && row.is_new_business && row.service_category !== "other");

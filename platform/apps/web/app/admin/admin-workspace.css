@@ -94,7 +94,6 @@
 @media (max-width: 550px) {
   .admin-workspace .duplicate-fields { grid-template-columns: minmax(0, 1fr); }
   .admin-workspace .exception-row { flex-wrap: wrap; }
-  .admin-workspace .review-statuses { flex-basis: 100%; justify-content: flex-start; margin-left: 32px; }
   .admin-workspace .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .admin-workspace .exceptions-panel, .admin-workspace .pricing-workspace .admin-card { padding: 14px; }
 }
@@ -465,3 +464,60 @@
   .admin-workspace .listing-drawer { padding: 14px; }
   .admin-workspace .listing-drawer-columns { grid-template-columns: minmax(0,1fr); }
 }
+
+.admin-workspace .candidate-statuses {
+  display: grid;
+  grid-template-columns: 5.25rem minmax(0, 1fr);
+  align-items: center;
+  gap: 5px 10px;
+  flex: 0 0 17rem;
+  margin-block: 0;
+  font-size: 12px;
+}
+.admin-workspace .candidate-statuses dt { color: #516961; text-align: right; }
+.admin-workspace .candidate-statuses dd { margin: 0; }
+.admin-workspace .candidate-statuses .modern-status {
+  display: inline-block;
+  white-space: normal;
+  text-transform: none;
+  padding: 4px 9px;
+}
+.admin-workspace .candidate-links { display: flex; flex-wrap: wrap; column-gap: 16px; }
+.admin-workspace .candidate-links:empty { display: none; }
+
+@media (max-width: 700px) {
+  .admin-workspace .exception-row:has(.candidate-statuses) { flex-wrap: wrap; }
+  .admin-workspace .exception-row:has(.candidate-statuses) .exception-main { flex-basis: calc(100% - 40px); }
+  .admin-workspace .candidate-statuses { flex-basis: min(17rem, calc(100% - 32px)); margin-left: 32px; }
+}
+
+.admin-workspace .location-filter summary::after {
+  content: "";
+  flex: 0 0 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+  margin-inline: 6px 3px;
+}
+.admin-workspace .location-filter details[open] summary::after { transform: translateY(2px) rotate(225deg); }
+.admin-workspace .location-filter-done { justify-self: end; min-width: 65px; }
+.admin-workspace #candidate-queue h2 { scroll-margin-top: 1rem; }
+.admin-workspace .directory-job-list { margin-top: 16px; }
+.admin-workspace .directory-job-list > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 0;
+  border-top: 1px solid #dce8e0;
+}
+.admin-workspace .directory-job-list h3 { margin: 0; color: #314d41; font: 550 14px/1.5 var(--admin-type); }
+.admin-workspace .directory-job-list p { margin: 4px 0 0; color: #365a49; font: 400 13px/1.5 var(--admin-type); }
+
+.admin-workspace .directory-jobs .modern-btn.soft { min-height: 34px; padding: 6px 10px; font-size: 12px; }
+.admin-workspace .directory-jobs .modern-btn svg { width: 14px; height: 14px; }
+.admin-workspace .history-more { display: flex; justify-content: center; padding-top: 16px; }
+.admin-workspace .listing-source-nav { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.admin-workspace .listing-source-nav a[aria-current="page"] { background: #e5f0e9; border-color: #a9c8b8; }

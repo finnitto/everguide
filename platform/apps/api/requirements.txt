@@ -10,3 +10,5 @@ pytest==8.4.2
 httpx==0.28.1
 duckdb==1.4.3
 pypdf==7.1.1
+pyproj==3.7.2
+shapely==2.1.2

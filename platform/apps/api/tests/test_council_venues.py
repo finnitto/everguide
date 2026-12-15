@@ -5,8 +5,8 @@ from sqlalchemy.orm import Session
 
 from app import council_venues, overture_tasks
 from app.database import Base
-from app.models import AuditEvent, Branch, OvertureCandidate, Provider, SourceObservation
-from app.routers import council_venues as council_routes, providers
+from app.models import AuditEvent, Branch, OvertureCandidate, OvertureImportRun, Provider, SourceObservation
+from app.routers import council_venues as council_routes, overture, providers
 
 SOURCE = "https://borough.gov.uk/burial"
 LOCATION = "Riverside Cemetery and Crematorium, 12 Mill Lane, Southtown, AB12 3CD"
@@ -59,6 +59,18 @@ def test_council_publication_ignores_overture_and_shows_each_evidenced_service(m
         counts = {item["id"]: item["published_count"] for item in providers.public_service_categories(db)["items"]}
         assert counts["cemetery"] == counts["crematorium"] == 1
         assert counts["woodland_burial"] == 0
+        db.add(OvertureImportRun(status="completed", outcomes={
+            "_meta": {"run_type": "council_venue_publication"},
+            "authorities": {"first": {"reachable": 2, "inventory_venues": 4, "venue_statuses": ["published"]},
+                            "second": {"reachable": 1, "inventory_venues": 1, "venue_statuses": ["held"]}},
+        }))
+        db.commit()
+        admin = overture.service_category_summary(db)
+        assert admin["public_cemeteries"]["total"] == counts["cemetery"]
+        assert admin["public_cemeteries"]["by_source"] == {"Local authority": 1}
+        assert admin["public_cemeteries"]["listings"][0]["id"] == result["branch_id"]
+        assert admin["council_coverage"]["with_inventory"] == 2
+        assert admin["council_coverage"]["with_verified_venues"] == 1
         public = providers.public_service(result["branch_id"], db)
         assert public["listing_provenance"]["listing_source"] == "Local authority"
         assert public["category_label"] == "Cemetery and crematorium"
@@ -185,3 +197,32 @@ def test_main_workflow_launches_council_lane_even_without_overture(monkeypatch):
     result = overture.prepare_new_listings(reviewer="workflow-operator")
     assert result["council_task_id"] == result["task_id"] == "council-job"
     assert calls == ["council"]
+
+def test_official_gis_boundary_can_verify_named_address_without_postcode(monkeypatch):
+    from app.council_gis import _features
+
+    name = "Riverside Cemetery and Crematorium"
+    geometry = {"type": "Polygon", "coordinates": [[
+        [-0.11, 51.49], [-0.09, 51.49], [-0.09, 51.51], [-0.11, 51.51], [-0.11, 51.49],
+    ]]}
+    feature, = _features({"type": "FeatureCollection", "features": [
+        {"properties": {"name": name}, "geometry": geometry},
+    ]}, "https://borough.gov.uk/cemeteries.geojson", "dataset-digest")
+    monkeypatch.setattr(overture_tasks, "_get_ons_boundary", lambda scope: geometry)
+    payload = _payload()
+    payload.postcode = ""
+    payload.location_excerpt = f"{name}, 12 Mill Lane, Southtown"
+    page = {
+        "status": "reachable", "robots_allowed": True, "final_url": SOURCE, "content_sha256": "official",
+        "council_text": f"{payload.location_excerpt} {BURIAL} {CREMATION}", "council_main_heading": name,
+    }
+
+    def refuse_postcode(_):
+        pytest.fail("The boundary route looked up a postcode")
+
+    venue = council_venues.verify_council_venue(
+        payload, verifier=lambda *_, **__: page, postcode_lookup=refuse_postcode, gis_point=feature,
+    )
+    assert venue["postcode"] == ""
+    assert venue["point_source"] == "council_gis_boundary"
+    assert venue["gis_source"]["boundary_sha256"] == feature["boundary_sha256"]

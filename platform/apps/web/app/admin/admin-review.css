@@ -25,7 +25,6 @@
 .modern-admin .location-filter details{position:relative}
 .modern-admin .location-filter summary{display:flex;align-items:center;justify-content:space-between;min-height:44px;padding:11px 12px;border:1px solid #dce8e0;border-radius:10px;background:#ffffffbf;color:#294b3c;font-size:14px;font-weight:500;cursor:pointer;list-style:none}
 .modern-admin .location-filter summary::-webkit-details-marker{display:none}
-.modern-admin .location-filter summary::after{content:'⌄';font-size:17px}
 .modern-admin .location-filter-options{position:absolute;top:calc(100% + 5px);left:0;right:0;z-index:5;display:grid;gap:4px;padding:10px;background:#fff;border:1px solid #dce8e0;border-radius:12px;box-shadow:0 14px 28px #173e321c}
 .modern-admin .location-filter-options label{display:flex;align-items:center;gap:9px;padding:7px;border-radius:8px;font-size:13px;font-weight:500;cursor:pointer}
 .modern-admin .location-filter-options label:hover{background:#f0f6f2}
