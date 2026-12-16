@@ -8,7 +8,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 from sqlalchemy import func, text
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl
 
 from app.candidate_quality import (
     OVERTURE_CORE_SERVICE_CLASSES, OVERTURE_IMPORT_SERVICE_TYPES, classify_service, is_valid_uk_postcode,
@@ -61,6 +61,13 @@ class ApprovedCorrectionsTransfer(BaseModel):
     fields: dict[Literal["name", "address_line_1", "town_city", "postcode", "latitude", "longitude"], ApprovedFieldTransfer] = Field(min_length=1)
 
 
+class LaptopPublicationTransfer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: int = Field(gt=0)
+    checked_at: AwareDatetime
+
+
 class PreparedListing(BaseModel):
     model_config = ConfigDict(extra="forbid")
     record: dict
@@ -68,6 +75,7 @@ class PreparedListing(BaseModel):
     first_party_evidence: dict
     prices: list[PriceTransfer] = Field(default_factory=list, max_length=500)
     approved_corrections: ApprovedCorrectionsTransfer | None = None
+    laptop_publication: LaptopPublicationTransfer | None = None
 
 
 class CouncilSourceTransfer(BaseModel):
@@ -140,7 +148,7 @@ def insert_council_draft(db, payload: PreparedCouncilVenue, *, reviewer: str) ->
     website = str(location.url)
     provider = Provider(trading_name=venue["name"], display_name=venue["name"], provider_type=category, status="draft")
     branch = Branch(branch_name=venue["name"], address_line_1=venue["address_line_1"], town_city=venue["town_city"],
-                    postcode=postcode, latitude=latitude, longitude=longitude, website=website[:500], status="draft")
+                    postcode=postcode, latitude=latitude, longitude=longitude, website=website[:500] or None, status="draft")
     provider.branches.append(branch)
     db.add(provider)
     db.flush()
@@ -260,17 +268,33 @@ def insert_prepared_draft(db, payload: PreparedListing, *, reviewer: str) -> dic
         valid_point = math.isfinite(latitude) and math.isfinite(longitude) and -90 <= latitude <= 90 and -180 <= longitude <= 180
     except (TypeError, ValueError):
         valid_point = False
+    verified_site = (evidence.get("verification_status") == "reachable" and evidence.get("robots_allowed") is True
+                     and parsed.scheme == "https" and bool(parsed.hostname) and not parsed.username and not parsed.password)
+    laptop_decision = payload.laptop_publication
+    verified_without_site = False
+    if (laptop_decision and decision["service_class"] == "funeral_director_candidate"
+            and not website and not verified_site):
+        from app.overture_approval import assess_overture_candidate
+        from app.overture_tasks import _normalised_assessment_row
+
+        assessment = assess_overture_candidate(
+            _normalised_assessment_row(raw), first_party_evidence=evidence, geography_scope="england",
+            point_in_england=evidence.get("point_in_scope"),
+        )
+        verified_without_site = (
+            assessment["outcome"] == "auto_approved_eligible"
+            and assessment["service_class"] == "funeral_director_candidate"
+        )
     if (not address or not town or not valid_point or raw.get("geography_scope") != "england"
             or raw.get("source") != "Overture Places"
             or (raw.get("source_release") and raw.get("source_release") != payload.source_release)
             or not isinstance(raw.get("sources_json"), list) or not raw.get("sources_json")
             or evidence.get("point_in_scope") is not True
-            or evidence.get("verification_status") != "reachable"
-            or evidence.get("robots_allowed") is not True
-            or parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password):
+            or not (verified_site or verified_without_site)):
         return {"status": "review", "reasons": ["prepared_evidence_incomplete"], "service_class": decision["service_class"]}
     approval = evidence.get("enrichment_approval") or {}
-    if not isinstance(approval, dict) or approval.get("status") not in {"auto_approved", "approved_by_reviewer"}:
+    if not verified_without_site and (not isinstance(approval, dict)
+            or approval.get("status") not in {"auto_approved", "approved_by_reviewer"}):
         return {"status": "review", "reasons": ["enrichment_not_approved"], "service_class": decision["service_class"]}
     for price in payload.prices:
         if price.amount_upper is not None and price.amount_upper < price.amount:
@@ -281,12 +305,12 @@ def insert_prepared_draft(db, payload: PreparedListing, *, reviewer: str) -> dic
 
     service_class = decision["service_class"]
     name = str(raw["name"]).strip()[:240]
-    provider = Provider(trading_name=name, display_name=name, website=website[:500],
+    provider = Provider(trading_name=name, display_name=name, website=website[:500] or None,
                         provider_type=OVERTURE_IMPORT_SERVICE_TYPES[service_class],
                         status="draft", verification_status="unverified", quality_status="unassessed")
     branch = Branch(branch_name=name, address_line_1=address[:240], town_city=town[:120],
                     postcode=str(raw["postcode"]).strip()[:12], telephone=str(raw.get("phone") or "")[:40] or None,
-                    website=website[:500], latitude=latitude, longitude=longitude,
+                    website=website[:500] or None, latitude=latitude, longitude=longitude,
                     status="draft", services=[])
     provider.branches.append(branch)
     db.add(provider); db.flush()
@@ -297,7 +321,10 @@ def insert_prepared_draft(db, payload: PreparedListing, *, reviewer: str) -> dic
                        "sources": raw.get("sources_json") or [], "record": payload.record,
                        **({"transferred_corrections": corrections} if corrections else {})}, review_status="pending")
     db.add(observation); db.flush()
-    evidence["enrichment_approval"] = {**approval, "provider_id": provider.id, "branch_id": branch.id}
+    if verified_without_site:
+        evidence["laptop_publication"] = laptop_decision.model_dump(mode="json")
+    else:
+        evidence["enrichment_approval"] = {**approval, "provider_id": provider.id, "branch_id": branch.id}
     # Local run IDs and terminal counters have no meaning in the destination.
     evidence.pop("pricing_enrichment", None)
     candidate = OvertureCandidate(gers_id=str(raw["gers_id"])[:80], source_release=payload.source_release,
@@ -316,6 +343,7 @@ def insert_prepared_draft(db, payload: PreparedListing, *, reviewer: str) -> dic
         action="new_listing_handoff_imported", actor=reviewer,
         detail={"gers_id": candidate.gers_id, "source_release": payload.source_release,
                 "price_count": len(payload.prices), "publication": "draft",
+                **({"laptop_publication": laptop_decision.model_dump(mode="json")} if verified_without_site else {}),
                 **({"correction_revision": corrections["revision"]} if corrections else {})}))
     db.flush()
     return {"status": "inserted_draft", "candidate_id": candidate.id,

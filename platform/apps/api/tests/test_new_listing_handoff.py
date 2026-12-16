@@ -345,3 +345,22 @@ def test_verified_council_jsonl_publication_is_atomic_and_replay_safe(db, monkey
     assert db.query(Branch).count() == 1
     with pytest.raises(HTTPException, match="Only verified council venues"):
         overture.receive_new_listing_draft(prepared(), "reviewer", db, publish_council=True)
+
+
+def test_laptop_publication_evidence_can_transfer_a_website_free_funeral_director_as_draft(db):
+    data = prepared().model_dump()
+    data["record"]["sources_json"][0]["license"] = "CDLA-Permissive-2.0"
+    data["first_party_evidence"] = {"point_in_scope": True}
+    assert insert_prepared_draft(db, PreparedListing.model_validate(data), reviewer="reviewer")["status"] == "review"
+    data["laptop_publication"] = {"run_id": 3, "checked_at": "2026-12-15T18:17:00Z"}
+    data["first_party_evidence"]["conflicting_identity_or_branch_evidence"] = True
+    assert insert_prepared_draft(db, PreparedListing.model_validate(data), reviewer="reviewer")["status"] == "review"
+    del data["first_party_evidence"]["conflicting_identity_or_branch_evidence"]
+    result = insert_prepared_draft(db, PreparedListing.model_validate(data), reviewer="reviewer")
+    db.commit()
+    assert result["status"] == "inserted_draft"
+    candidate = db.get(OvertureCandidate, result["candidate_id"])
+    branch = db.get(Branch, candidate.branch_id)
+    assert branch.status == "draft" and branch.website is None
+    assert candidate.first_party_evidence["laptop_publication"]["run_id"] == 3
+    assert "enrichment_approval" not in candidate.first_party_evidence

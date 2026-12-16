@@ -98,7 +98,7 @@ To export the latest accepted council observations for published local venues, u
 
 For a verified council release, add `--publish-council` to `--upload-jsonl` while the staging handoff is enabled. Each record uses the accepted council evidence exported from the laptop. Staging checks its identity and possible duplicates before publishing. The insert and publication commit together, and a repeat upload skips already-published venues. Holds appear in the upload report. Existing council exports can still be uploaded as drafts by omitting the publication option.
 
-For an England-wide Overture draft export, add `--include-laptop-published` to the completed local scan export. This includes both enrichment-approved and laptop auto-published candidates. Preparation holds and destination duplicate checks still apply, and Overture uploads create private drafts.
+For an England-wide Overture draft export, add `--include-laptop-published` to the completed local scan export. This includes both enrichment-approved and laptop auto-published candidates. Preparation holds and destination duplicate checks still apply, and Overture uploads create private drafts. A funeral-director record without a website can use the recorded laptop publication decision when it matches a completed run and publication audit event. The destination rechecks the Overture source licence, identity, address, England scope and duplicate signals. Public listing checks remain a separate step.
 
 Completed laptop runs can travel with a listing export by adding `--history-run-id` once per run and `--history-source-id` with a stable UUID for that database. Reuse the same UUID when re-exporting from that database. To transfer history alone, use:
 

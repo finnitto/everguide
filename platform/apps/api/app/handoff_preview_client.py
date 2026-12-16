@@ -70,8 +70,8 @@ def transfer_draft(base_url: str, token: str, prepared: dict, *, opener=None, pu
 def load_run(run_id: int, *, include_prices: bool, limit: int | None = None, include_laptop_published: bool = False):
     preparation_holds = []
     from app.database import SessionLocal
-    from app.models import OvertureCandidate, OvertureImportRun, PricingEvidence
-    from app.new_listing_handoff import ApprovedCorrectionsTransfer, PriceTransfer
+    from app.models import AuditEvent, OvertureCandidate, OvertureImportRun, PricingEvidence
+    from app.new_listing_handoff import ApprovedCorrectionsTransfer, LaptopPublicationTransfer, PriceTransfer
     from app.overture_corrections import effective_overture_record
     from pydantic import ValidationError
     with SessionLocal() as db:
@@ -83,6 +83,17 @@ def load_run(run_id: int, *, include_prices: bool, limit: int | None = None, inc
         outcomes = ["enrichment_approved"]
         if include_laptop_published:
             outcomes.append("auto_approved_published")
+        publication_audits = set()
+        if include_laptop_published and include_prices:
+            publication_audits = {
+                (event.entity_id, (event.detail or {}).get("gers_id"), (event.detail or {}).get("source_release"))
+                for event in (db.query(AuditEvent)
+                    .join(OvertureCandidate, OvertureCandidate.id == AuditEvent.entity_id)
+                    .filter(AuditEvent.entity_type == "overture_candidate",
+                            AuditEvent.action == "auto_approved_published",
+                            OvertureCandidate.last_import_run_id == run.id,
+                            OvertureCandidate.outcome == "auto_approved_published").yield_per(100))
+            }
         candidates = (db.query(OvertureCandidate).filter(
             OvertureCandidate.last_import_run_id == run.id, OvertureCandidate.outcome.in_(outcomes),
         ).order_by(OvertureCandidate.id).yield_per(100))
@@ -109,6 +120,16 @@ def load_run(run_id: int, *, include_prices: bool, limit: int | None = None, inc
                 try:
                     approved = (ApprovedCorrectionsTransfer(revision=corrections.get("revision"),
                                 fields=corrections["fields"]).model_dump(mode="json") if corrections else None)
+                    gate = (candidate.assessment or {}).get("publication_gate") or {}
+                    laptop_publication = None
+                    if (candidate.outcome == "auto_approved_published" and gate.get("status") == "published"
+                            and not gate.get("reasons")
+                            and (candidate.id, candidate.gers_id, candidate.source_release) in publication_audits):
+                        publication_run = db.get(OvertureImportRun, gate.get("run_id")) if gate.get("run_id") else None
+                        if publication_run and publication_run.status == "completed":
+                            laptop_publication = LaptopPublicationTransfer(
+                                run_id=publication_run.id, checked_at=gate.get("checked_at"),
+                            ).model_dump(mode="json")
                     prices = [PriceTransfer(**{key: getattr(row, key) for key in fields}).model_dump(mode="json")
                               for row in price_rows]
                 except ValidationError:
@@ -117,7 +138,8 @@ def load_run(run_id: int, *, include_prices: bool, limit: int | None = None, inc
                     continue
                 records.append({"record": record, "source_release": candidate.source_release,
                                 "first_party_evidence": candidate.first_party_evidence or {}, "prices": prices,
-                                **({"approved_corrections": approved} if approved else {})})
+                                **({"approved_corrections": approved} if approved else {}),
+                                **({"laptop_publication": laptop_publication} if laptop_publication else {})})
             else:
                 record.update(effective_overture_record(candidate))
                 records.append({key: record.get(key) for key in
