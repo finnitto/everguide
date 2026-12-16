@@ -4,6 +4,9 @@ Set WAYLANTA_DESTINATION_URL and WAYLANTA_REVIEWER_TOKEN in the environment.
 The default is a read-only preview. --transfer inserts drafts, never publishes.
 """
 import argparse
+from collections import Counter
+from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -58,71 +61,153 @@ def transfer_draft(base_url: str, token: str, prepared: dict, *, opener=None) ->
     return result
 
 
+def load_run(run_id: int, *, include_prices: bool, limit: int | None = None):
+    preparation_holds = []
+    from app.database import SessionLocal
+    from app.models import OvertureCandidate, OvertureImportRun, PricingEvidence
+    from app.new_listing_handoff import PriceTransfer
+    from pydantic import ValidationError
+    with SessionLocal() as db:
+        run = db.get(OvertureImportRun, run_id)
+        if not run or (run.outcomes or {}).get("_meta", {}).get("run_type") != "new_listing_scan":
+            raise ValueError("The local run is not a new-listing scan")
+        if run.status != "completed":
+            raise ValueError("Finish the local run before previewing its listings")
+        candidates = (db.query(OvertureCandidate).filter_by(last_import_run_id=run.id,
+                      outcome="enrichment_approved").order_by(OvertureCandidate.id).all())
+        records = []
+        for candidate in candidates:
+            if limit is not None and len(records) >= limit:
+                break
+            if candidate.approved_corrections:
+                preparation_holds.append({"gers_id": candidate.gers_id, "status": "review",
+                                          "reasons": ["reviewer_corrections_require_destination_review"]})
+                continue
+            raw = candidate.raw_data or {}
+            record = {**raw, "gers_id": candidate.gers_id, "name": candidate.candidate_name,
+                      "postcode": candidate.postcode}
+            if include_prices:
+                price_rows = []
+                if candidate.provider_id and candidate.branch_id:
+                    price_rows = (db.query(PricingEvidence)
+                        .filter_by(provider_id=candidate.provider_id, branch_id=candidate.branch_id)
+                        .filter(PricingEvidence.review_status.in_(["pending", "approved"])).all())
+                fields = PriceTransfer.model_fields
+                try:
+                    prices = [PriceTransfer(**{key: getattr(row, key) for key in fields}).model_dump(mode="json")
+                              for row in price_rows]
+                except ValidationError:
+                    preparation_holds.append({"gers_id": candidate.gers_id, "status": "review",
+                                              "reasons": ["invalid_local_price_evidence"]})
+                    continue
+                records.append({"record": record, "source_release": candidate.source_release,
+                                "first_party_evidence": candidate.first_party_evidence or {}, "prices": prices})
+            else:
+                records.append({key: record.get(key) for key in
+                    ("gers_id", "name", "postcode", "basic_category", "taxonomy_primary", "latitude", "longitude")})
+    return records, preparation_holds, run.source_release
+
+
+def export_jsonl(directory: Path, run_id: int, limit: int | None = None) -> dict:
+    records, holds, release = load_run(run_id, include_prices=True, limit=limit)
+    directory.mkdir()
+    digest = hashlib.sha256()
+    with (directory / "listings.jsonl").open("xb") as output:
+        for record in records:
+            line = (json.dumps(record, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+            output.write(line)
+            digest.update(line)
+    manifest = {
+        "schema_version": 1, "run_id": run_id, "source_release": release,
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "record_count": len(records), "listings_sha256": digest.hexdigest(),
+        "preparation_holds": holds,
+    }
+    (directory / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return manifest
+
+
+def upload_jsonl(directory: Path, report: Path, destination: str, token: str) -> dict:
+    from app.new_listing_handoff import PreparedListing
+
+    destination_endpoint(destination)
+    if not token.strip():
+        raise ValueError("A reviewer token is required")
+    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict) or manifest.get("schema_version") != 1:
+        raise ValueError("Unsupported handoff manifest")
+    counts = Counter()
+    with (directory / "listings.jsonl").open("rb") as listings:
+        digest = hashlib.sha256()
+        seen = set()
+        for line in listings:
+            digest.update(line)
+            prepared = PreparedListing.model_validate_json(line)
+            gers_id = prepared.record.get("gers_id")
+            if (not isinstance(gers_id, str) or not gers_id or gers_id in seen
+                    or prepared.source_release != manifest.get("source_release")):
+                raise ValueError("Invalid, repeated or inconsistent export identity")
+            seen.add(gers_id)
+        if (len(seen) != manifest.get("record_count")
+                or digest.hexdigest() != manifest.get("listings_sha256")):
+            raise ValueError("Listings do not match the manifest count and checksum")
+        listings.seek(0)
+        with report.open("x", encoding="utf-8", newline="\n") as output:
+            for line in listings:
+                prepared = json.loads(line)
+                result = submit_draft(destination, token, prepared)
+                output.write(json.dumps(result, ensure_ascii=False) + "\n")
+                output.flush()
+                counts[result["status"]] += 1
+    return {"status": "draft_transfer", "counts": dict(counts), "report": str(report)}
+
+
+def submit_draft(destination: str, token: str, prepared: dict) -> dict:
+    try:
+        result = transfer_draft(destination, token, prepared)
+    except HTTPError as exc:
+        if exc.code != 422:
+            raise
+        result = {"status": "review", "reasons": ["destination_validation_failed"]}
+    return {"gers_id": prepared["record"]["gers_id"], **result}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--batch", help="JSON file containing a list of up to 100 prepared records")
-    source.add_argument("--run-id", type=int, help="Local new-listing run to preview in batches")
-    parser.add_argument("--transfer", action="store_true", help="Insert eligible drafts into the configured destination")
+    source.add_argument("--run-id", type=int, help="Completed local new-listing run")
+    source.add_argument("--upload-jsonl", type=Path, help="Upload a JSONL export directory as drafts")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--transfer", action="store_true", help="Insert eligible drafts directly from a local run")
+    mode.add_argument("--export-jsonl", type=Path, help="Export a local run into a new directory")
+    parser.add_argument("--limit", type=int, help="Maximum number of records to export")
+    parser.add_argument("--report", type=Path, help="New JSONL report file for this upload attempt")
     args = parser.parse_args()
-    preparation_holds = []
-    if args.transfer and args.batch:
-        raise ValueError("Draft transfer requires a completed local run; arbitrary batches cannot be transferred")
+    if (args.transfer or args.export_jsonl) and args.run_id is None:
+        parser.error("Direct transfer and export require --run-id")
+    if args.limit is not None and (not args.export_jsonl or args.limit < 1):
+        parser.error("--limit requires a positive number and --export-jsonl")
+    if bool(args.report) != bool(args.upload_jsonl):
+        parser.error("--upload-jsonl and --report must be used together")
+    if args.export_jsonl:
+        print(json.dumps(export_jsonl(args.export_jsonl, args.run_id, args.limit), indent=2))
+        return
+    destination = os.environ.get("WAYLANTA_DESTINATION_URL", "")
+    token = os.environ.get("WAYLANTA_REVIEWER_TOKEN", "")
+    if args.upload_jsonl:
+        print(json.dumps(upload_jsonl(args.upload_jsonl, args.report, destination, token), indent=2))
+        return
     if args.batch:
         records = json.loads(Path(args.batch).read_text(encoding="utf-8"))
+        preparation_holds = []
     else:
-        from app.database import SessionLocal
-        from app.models import OvertureCandidate, OvertureImportRun, PricingEvidence
-        from app.new_listing_handoff import PriceTransfer
-        from pydantic import ValidationError
-        with SessionLocal() as db:
-            run = db.get(OvertureImportRun, args.run_id)
-            if not run or (run.outcomes or {}).get("_meta", {}).get("run_type") != "new_listing_scan":
-                raise ValueError("The local run is not a new-listing scan")
-            if run.status != "completed":
-                raise ValueError("Finish the local run before previewing its listings")
-            candidates = (db.query(OvertureCandidate).filter_by(last_import_run_id=run.id,
-                          outcome="enrichment_approved").order_by(OvertureCandidate.id).all())
-            records = []
-            for candidate in candidates:
-                if candidate.approved_corrections:
-                    preparation_holds.append({"gers_id": candidate.gers_id, "status": "review",
-                                              "reasons": ["reviewer_corrections_require_destination_review"]})
-                    continue
-                raw = candidate.raw_data or {}
-                record = {**raw, "gers_id": candidate.gers_id, "name": candidate.candidate_name,
-                          "postcode": candidate.postcode}
-                if args.transfer:
-                    price_rows = (db.query(PricingEvidence)
-                        .filter_by(provider_id=candidate.provider_id, branch_id=candidate.branch_id)
-                        .filter(PricingEvidence.review_status.in_(["pending", "approved"])).all())
-                    fields = PriceTransfer.model_fields
-                    try:
-                        prices = [PriceTransfer(**{key: getattr(row, key) for key in fields}).model_dump(mode="json")
-                                  for row in price_rows]
-                    except ValidationError:
-                        preparation_holds.append({"gers_id": candidate.gers_id, "status": "review",
-                                                  "reasons": ["invalid_local_price_evidence"]})
-                        continue
-                    records.append({"record": record, "source_release": candidate.source_release,
-                                    "first_party_evidence": candidate.first_party_evidence or {}, "prices": prices})
-                else:
-                    records.append({key: record.get(key) for key in
-                        ("gers_id", "name", "postcode", "basic_category", "taxonomy_primary", "latitude", "longitude")})
+        records, preparation_holds, _ = load_run(args.run_id, include_prices=args.transfer)
     if not isinstance(records, list):
         raise ValueError("The input must be a list of records")
     results = preparation_holds
-    destination = os.environ.get("WAYLANTA_DESTINATION_URL", "")
-    token = os.environ.get("WAYLANTA_REVIEWER_TOKEN", "")
     if args.transfer:
-        for prepared in records:
-            try:
-                result = transfer_draft(destination, token, prepared)
-            except HTTPError as exc:
-                if exc.code != 422:
-                    raise
-                result = {"status": "review", "reasons": ["destination_validation_failed"]}
-            results.append({"gers_id": prepared["record"]["gers_id"], **result})
+        results.extend(submit_draft(destination, token, prepared) for prepared in records)
     else:
         for offset in range(0, len(records), 100):
             result = preview_batch(destination, token, records[offset:offset + 100])

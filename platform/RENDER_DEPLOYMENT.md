@@ -73,4 +73,23 @@ The authenticated `/api/v1/overture/handoff/preview` endpoint now offers read-on
 
 The local client also supports `--run-id <id> --transfer` for completed new-listing scans. This is an opt-in, one-record-at-a-time draft transfer; destination access is disabled by default and requires `NEW_LISTING_HANDOFF_ENABLED=true`, reviewer authentication and automatic publication disabled. Before each insert the destination locks the relevant PostgreSQL tables, rechecks candidate IDs, registered branches and pending registrations, and either inserts a new draft or holds/skips the record. Source lineage is retained; transferred price rows are pending review and carry source URLs, dates and rights text, but local database permission IDs and review decisions are not reused. Repeating a transfer skips IDs already present. No existing provider, branch, account or claim is updated, and the transfer never publishes.
 
+### JSONL export and replay
+
+From `platform/apps/api` with the laptop database configured, export a small batch into a new directory:
+
+```text
+python -m app.handoff_preview_client --run-id 2 --export-jsonl local-export --limit 3
+```
+
+The export contains `manifest.json` with the run ID, release, schema version, count and SHA-256 checksum, plus `listings.jsonl` with one prepared Overture draft payload per line. Use a private directory for exports and reports because they contain provider data and evidence. The manifest records local preparation holds.
+
+Set `WAYLANTA_DESTINATION_URL` to the staging API HTTPS origin and load the staging reviewer token into `WAYLANTA_REVIEWER_TOKEN` for this process. Enable draft handoff on staging for the test, then upload with a new report path for each attempt:
+
+```text
+python -m app.handoff_preview_client --upload-jsonl local-export --report transfer-report-1.jsonl
+python -m app.handoff_preview_client --upload-jsonl local-export --report transfer-report-2.jsonl
+```
+
+The uploader validates the manifest and all records before making requests and flushes each outcome to the report. On interruption, replay the same export with a new report. The destination skips already-inserted identities, including a draft committed before a connection failed. Compare inserted counts and inspect the report's review reasons. Disable staging handoff and redeploy after the test. This format covers the existing Overture draft handoff. Council venue transfers and transferred reviewer corrections still need their own destination support.
+
 Hosted-to-laptop job initiation, end-to-end staging validation, full transfer progress in the admin portal and a production publication/cutover process are **not yet implemented**. The current preview and matching rules cannot guarantee all possible duplicates are detected. The existing related-service pilot is Thurrock-specific, and other existing processing commands must not be assumed to satisfy the new-only restrictions. Do not enable handoff or run it against production until the remaining safeguards are implemented and tested. Overture-only discovery may not provide comprehensive repatriation coverage; registration remains available.

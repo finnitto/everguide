@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -200,3 +202,37 @@ def test_transfer_client_selects_completed_local_run(db, monkeypatch, capsys):
     assert len(seen) == 1 and seen[0]["record"]["gers_id"] == "new-id"
     assert seen[0]["prices"] == []
     assert '"status": "draft_transfer"' in capsys.readouterr().out
+
+
+def test_jsonl_replay_checks_manifest_and_writes_separate_reports(tmp_path, monkeypatch):
+    from app import handoff_preview_client as client
+
+    payload = prepared().model_dump(mode="json")
+    monkeypatch.setattr(client, "load_run", lambda *args, **kwargs: ([payload], [], payload["source_release"]))
+    export = tmp_path / "export"
+    manifest = client.export_jsonl(export, 2, limit=1)
+    assert manifest["record_count"] == 1
+
+    submitted = set()
+
+    def submit(destination, token, record):
+        identity = record["record"]["gers_id"]
+        if identity in submitted:
+            return {"status": "skip_existing_overture_id"}
+        submitted.add(identity)
+        return {"status": "inserted_draft"}
+
+    monkeypatch.setattr(client, "transfer_draft", submit)
+    report = tmp_path / "first.jsonl"
+    first = client.upload_jsonl(export, report, "https://example.test", "token")
+    second = client.upload_jsonl(export, tmp_path / "second.jsonl", "https://example.test", "token")
+    assert first["counts"] == {"inserted_draft": 1}
+    assert second["counts"] == {"skip_existing_overture_id": 1}
+    assert json.loads(report.read_text())["gers_id"] == payload["record"]["gers_id"]
+
+    listings = export / "listings.jsonl"
+    listings.write_bytes(listings.read_bytes().replace(b"}\n", b"} \n"))
+    rejected = tmp_path / "rejected.jsonl"
+    with pytest.raises(ValueError, match="checksum"):
+        client.upload_jsonl(export, rejected, "https://example.test", "token")
+    assert not rejected.exists()
