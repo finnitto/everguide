@@ -235,3 +235,35 @@ def test_official_gis_boundary_can_verify_named_address_without_postcode(monkeyp
     assert venue["postcode"] == ""
     assert venue["point_source"] == "council_gis_boundary"
     assert venue["gis_source"]["boundary_sha256"] == feature["boundary_sha256"]
+
+
+def test_laptop_verified_publication_checks_exact_draft_and_possible_duplicate():
+    from app.new_listing_handoff import PreparedCouncilVenue, insert_council_draft
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        venue = _verify(_payload())
+        venue["location_source"]["sha256"] = "a" * 64
+        for source in venue["service_sources"].values():
+            source["sha256"] = "b" * 64
+        payload = PreparedCouncilVenue(kind="council_venue", venue=venue)
+        branch_id = insert_council_draft(db, payload, reviewer="reviewer")["branch_id"]
+        db.commit()
+        changed = payload.model_copy(update={"venue": {**venue, "latitude": 51.6}})
+        with pytest.raises(HTTPException, match="coordinates"):
+            council_routes.publish_laptop_verified_draft(branch_id, changed, "reviewer", db)
+        db.rollback()
+        duplicate = Provider(trading_name="Riverside Cemetery and Crematorium", provider_type="funeral_director")
+        duplicate.branches.append(Branch(branch_name=duplicate.trading_name, address_line_1="12 Mill Lane", town_city="Southtown", postcode=venue["postcode"]))
+        db.add(duplicate)
+        db.commit()
+        with pytest.raises(HTTPException, match="Possible duplicate branch"):
+            council_routes.publish_laptop_verified_draft(branch_id, payload, "reviewer", db)
+        db.rollback()
+        db.delete(duplicate.branches[0])
+        db.delete(duplicate)
+        db.commit()
+        result = council_routes.publish_laptop_verified_draft(branch_id, payload, "reviewer", db)
+        assert result["status"] == "published" and result["branch_id"] == branch_id
+        assert db.query(Branch).count() == 1
