@@ -14,6 +14,22 @@ const tone = (key: string) => key === outcomeKeys[0] ? "published" : key === out
 const reviewable = new Set(["cemetery", "crematorium", "funeral_director_candidate", "direct_cremation_provider", "repatriation_specialist", "woodland_burial"]);
 const share = (value: number, total: number) => new Intl.NumberFormat("en-GB", {style: "percent", maximumFractionDigits: 1}).format(total ? value / total : 0);
 
+type Outcome = {label: string; count: number; tone: string};
+
+function OutcomeBreakdown({outcomes, total}: {outcomes: Outcome[]; total: number}) {
+  return <>
+    <div className="outcome-bar" aria-hidden="true">{outcomes.filter(item => item.count > 0).map(item =>
+      <span key={item.label} className={item.tone} style={{flexGrow: item.count}}/>)}</div>
+    <ul className="outcome-legend">{outcomes.map(item =>
+      <li key={item.label}><i className={item.tone} aria-hidden="true"/>{item.label} {format(item.count)} ({share(item.count, total)})</li>)}</ul>
+  </>;
+}
+
+const councilOutcomes = ({published, draft}: {published: number; draft: number}): Outcome[] => [
+  {label: "Published", count: published, tone: "published"},
+  {label: "Unpublished drafts", count: draft, tone: "other"},
+];
+
 type Summary = {
   council_venues?: {
     items: {category: string; published: number; draft: number}[];
@@ -58,6 +74,7 @@ export default function ServiceCategorySummary({token}: {token: string}) {
   }, {}) || {};
 
   const council = summary?.council_venues;
+  const uniqueVenues = council ? council.totals.published + council.totals.draft : 0;
   return <>
     {council && <section className="glass-panel exceptions-panel" aria-labelledby="council-venues">
       <div className="section-heading"><div>
@@ -65,13 +82,20 @@ export default function ServiceCategorySummary({token}: {token: string}) {
         <p>Published venues and unpublished drafts. A venue can offer multiple services and counts once in the total.</p>
       </div></div>
       <div className="comparison-scroll"><table className="coverage-outcomes">
-        <thead><tr><th>Service</th><th className="coverage-number">Published</th><th className="coverage-number">Unpublished drafts</th></tr></thead>
-        <tbody>{council.items.map(row => <tr key={row.category}>
-          <th scope="row">{({cemetery: "Cemeteries", crematorium: "Crematoria", woodland_burial: "Natural burial grounds"} as Record<string, string>)[row.category] || readable(row.category)}</th>
-          <td className="coverage-number">{format(row.published)}</td><td className="coverage-number">{format(row.draft)}</td>
-        </tr>)}</tbody>
-        <tfoot><tr><th scope="row">Unique venues</th><td className="coverage-number">{format(council.totals.published)}</td>
-          <td className="coverage-number">{format(council.totals.draft)}</td></tr></tfoot>
+        <colgroup><col style={{width: "20%"}}/><col style={{width: "11%"}}/><col/></colgroup>
+        <thead><tr><th>Category</th><th className="coverage-number">Venues</th><th>Listing outcomes</th></tr></thead>
+        <tbody>{council.items.map(row => {
+          const venues = row.published + row.draft;
+          return <tr key={row.category}>
+            <th scope="row">{({cemetery: "Cemeteries", crematorium: "Crematoria", woodland_burial: "Natural burial grounds"} as Record<string, string>)[row.category] || readable(row.category)}</th>
+            <td className="coverage-number">{format(venues)}</td>
+            <td><OutcomeBreakdown outcomes={councilOutcomes(row)} total={venues}/></td>
+          </tr>;
+        })}</tbody>
+        <tfoot><tr><th scope="row">Unique venues</th><td className="coverage-number">{format(uniqueVenues)}</td>
+          <td>{councilOutcomes(council.totals).map(item => <span className="coverage-total" key={item.label}>
+            {item.label} {format(item.count)} ({share(item.count, uniqueVenues)})
+          </span>)}</td></tr></tfoot>
       </table></div>
     </section>}
     <section className="glass-panel exceptions-panel" aria-labelledby="candidate-categories">
@@ -82,16 +106,15 @@ export default function ServiceCategorySummary({token}: {token: string}) {
     {error && <p role="alert">{error}</p>}
     {!summary && !error && <p role="status">Loading coverage…</p>}
     {summary && <div className="comparison-scroll"><table className="coverage-outcomes">
+      <colgroup><col style={{width: "20%"}}/><col style={{width: "11%"}}/><col/><col style={{width: "8%"}}/></colgroup>
       <thead><tr><th>Category</th><th className="coverage-number">Candidates</th><th>Stored outcomes</th><th>Review</th></tr></thead>
       <tbody>{summary.items.map(row => {
         const keys = [...outcomeKeys, ...Object.keys(row.outcomes).filter(key => !outcomeKeys.includes(key)).sort()];
         return <tr key={row.category}><th scope="row">{readable(row.category).replace(/\b\w/g, letter => letter.toUpperCase())}</th>
           <td className="coverage-number">{format(row.total)}</td>
-          <td><div className="outcome-bar" aria-hidden="true">{keys.filter(key => row.outcomes[key] > 0).map(key =>
-            <span key={key} className={tone(key)} style={{flexGrow: row.outcomes[key]}}/>)}</div>
-            <ul className="outcome-legend">{keys.filter(key => row.outcomes[key] > 0 || key === outcomeKeys[0]).map(key =>
-              <li key={key}><i className={tone(key)} aria-hidden="true"/>{outcomeLabel[key] || readable(key)} {format(row.outcomes[key] || 0)} ({share(row.outcomes[key] || 0, row.total)})</li>)}</ul>
-          </td>
+          <td><OutcomeBreakdown total={row.total} outcomes={keys
+            .filter(key => row.outcomes[key] > 0 || key === outcomeKeys[0])
+            .map(key => ({label: outcomeLabel[key] || readable(key), count: row.outcomes[key] || 0, tone: tone(key)}))}/></td>
           <td>{reviewable.has(row.category) && row.outcomes.exception_review > 0 &&
             <a href={"#exceptions?service=" + row.category}>Open queue</a>}</td>
         </tr>;
