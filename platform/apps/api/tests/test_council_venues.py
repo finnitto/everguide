@@ -66,6 +66,15 @@ def test_council_publication_ignores_overture_and_shows_each_evidenced_service(m
         }))
         db.commit()
         admin = overture.service_category_summary(db)
+        assert admin["council_venues"]["totals"] == {"published": 1, "draft": 0}
+        assert {row["category"]: row["published"] for row in admin["council_venues"]["items"]} == {
+            "cemetery": 1, "crematorium": 1, "woodland_burial": 0,
+        }
+        history = overture.list_overture_imports(db=db, include_activity=True)["items"]
+        event = next(row for row in history if row.get("activity_type") == "council_publication_event")
+        assert event["activity_name"] == payload.name
+        assert event["created_at"] and "started_at" not in event
+        assert len(overture.list_overture_imports(db=db)["items"]) == 1
         assert admin["public_cemeteries"]["total"] == counts["cemetery"]
         assert admin["public_cemeteries"]["by_source"] == {"Local authority": 1}
         assert admin["public_cemeteries"]["listings"][0]["id"] == result["branch_id"]

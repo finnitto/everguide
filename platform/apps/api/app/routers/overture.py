@@ -8,14 +8,14 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
 from sqlalchemy import func, distinct, text, or_, and_, exists, not_, String, cast
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 from app.database import get_db
 from app.config import settings
 from app.overture_corrections import (council_draft_repair, effective_overture_record, location_fingerprint,
                                       relocation_review_matches, verified_location)
 from app.overture_location_review import (cemetery_boundary, duplicate_recommendation, location_duplicate_matches,
                                           verify_overture_place_location)
-from app.models import OvertureCandidate, OvertureImportRun, Provider, Branch, AuditEvent, CandidateReviewArchive
+from app.models import OvertureCandidate, OvertureImportRun, Provider, Branch, AuditEvent, CandidateReviewArchive, SourceObservation
 from app.overture_approval import assess_overture_candidate
 from app.overture_publication import lookup_postcodes, postcode_location_reason, publication_retry_due
 from app.pricing_enrichment import (
@@ -35,6 +35,7 @@ from app.place_identity_discovery import _street_key, discover_council_place
 from app.overture_feed import poll_latest_overture_release
 from app.identity_review_auth import require_identity_reviewer
 from app.service_categories import pilot_category_name_supported, OVERTURE_RELATED_TAXONOMIES
+from app.council_venues import COUNCIL_VENUE_SOURCE, VENUE_TYPES
 from app.new_listing_handoff import PreparedCouncilVenue, PreparedListing, insert_council_draft, insert_prepared_draft
 
 router = APIRouter(prefix="/api/v1/overture", tags=["Overture discovery and approval"], dependencies=[Depends(require_identity_reviewer)])
@@ -146,6 +147,33 @@ def receive_new_listing_draft(payload: PreparedListing | PreparedCouncilVenue,
         raise
 
 
+def _council_venue_counts(db):
+    from app.routers.providers import _human_service_filter, _service_source_policy
+
+    published = and_(Branch.status == "published", Provider.status == "published")
+    draft = and_(Branch.status == "draft", Provider.status == "draft")
+    observation = aliased(SourceObservation)
+    latest = (db.query(func.max(observation.id).label("id"))
+              .join(Branch, Branch.id == observation.branch_id).join(Provider, Provider.id == Branch.provider_id)
+              .filter(observation.source_type == COUNCIL_VENUE_SOURCE,
+                      or_(and_(published, observation.review_status == "accepted",
+                               _human_service_filter(), _service_source_policy()),
+                          and_(draft, observation.review_status == "pending")))
+              .group_by(Branch.id).subquery())
+    counts = {category: {"category": category, "published": 0, "draft": 0} for category in VENUE_TYPES}
+    totals = {"published": 0, "draft": 0}
+    for status, data in (db.query(Branch.status, SourceObservation.observed_data)
+                         .join(SourceObservation, SourceObservation.branch_id == Branch.id)
+                         .join(latest, latest.c.id == SourceObservation.id)):
+        services = (data or {}).get("services") or {}
+        categories = [category for category in VENUE_TYPES if services.get(category) is True]
+        if categories:
+            totals[status] += 1
+            for category in categories:
+                counts[category][status] += 1
+    return {"items": list(counts.values()), "totals": totals}
+
+
 @router.get("/service-category-summary")
 def service_category_summary(db: Session = Depends(get_db)):
     """Counts from stored assessments, not a live reclassification or publication count."""
@@ -180,6 +208,7 @@ def service_category_summary(db: Session = Depends(get_db)):
             "public_cemeteries": {"total": len(public_cemeteries), "by_source": Counter(row["source"] for row in public_cemeteries),
                                   "listings": public_cemeteries},
             "council_coverage": coverage,
+            "council_venues": _council_venue_counts(db),
             "related_feed_enabled": settings.overture_related_services_enabled,
             "note": "Counts reflect stored candidate assessments and may differ from live provider or branch publication status."}
 
@@ -805,11 +834,32 @@ def queue_overture_processing(reviewer: str = Depends(require_identity_reviewer)
 
 
 @router.get("/imports", dependencies=[Depends(require_identity_reviewer)])
-def list_overture_imports(limit: int = 20, db: Session = Depends(get_db)):
-    running = db.query(OvertureImportRun).filter(OvertureImportRun.status.in_(['queued', 'running', 'processing', 'price_enrichment'])).order_by(OvertureImportRun.id.desc()).all()
-    recent = db.query(OvertureImportRun).filter(~OvertureImportRun.status.in_(['queued', 'running', 'processing', 'price_enrichment'])).order_by(OvertureImportRun.id.desc()).limit(min(max(limit, 1), 100)).all()
-    rows = running + recent
-    return {"items": [_run_dict(row, db) for row in rows]}
+def list_overture_imports(limit: int = 20, db: Session = Depends(get_db), include_activity: bool = False):
+    active_states = ["queued", "running", "processing", "price_enrichment"]
+    limit = min(max(limit, 1), 100)
+    running = db.query(OvertureImportRun).filter(OvertureImportRun.status.in_(active_states)).order_by(OvertureImportRun.id.desc()).all()
+    recent = db.query(OvertureImportRun).filter(~OvertureImportRun.status.in_(active_states))
+    if not include_activity:
+        return {"items": [_run_dict(row, db) for row in running + recent.order_by(OvertureImportRun.id.desc()).limit(limit).all()]}
+
+    run_time = func.coalesce(OvertureImportRun.completed_at, OvertureImportRun.started_at, OvertureImportRun.created_at)
+    timeline = [(stamp, _run_dict(row, db)) for row, stamp in
+                recent.add_columns(run_time).order_by(run_time.desc(), OvertureImportRun.id.desc()).limit(limit)]
+    actions = {
+        "new_listing_handoff_imported": "listing_handoff",
+        "council_venue_handoff_imported": "council_handoff",
+        "council_venue_published": "council_publication_event",
+    }
+    events = (db.query(AuditEvent.id, AuditEvent.action, AuditEvent.created_at, Branch.branch_name)
+              .outerjoin(Branch, and_(AuditEvent.entity_type == "branch", AuditEvent.entity_id == Branch.id))
+              .filter(AuditEvent.action.in_(actions), AuditEvent.actor != "system:council_publication")
+              .order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc()).limit(limit))
+    timeline.extend((event.created_at, {
+        "id": event.id, "activity_type": actions[event.action], "status": "completed",
+        "created_at": event.created_at, "activity_name": event.branch_name, "records_received": 1, "records_processed": 1,
+    }) for event in events)
+    timeline.sort(key=lambda item: item[0], reverse=True)
+    return {"items": [_run_dict(row, db) for row in running] + [row for _, row in timeline[:limit]]}
 
 
 @router.post("/pricing-enrichment/queue-approved")

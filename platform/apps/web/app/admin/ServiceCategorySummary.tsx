@@ -15,6 +15,10 @@ const reviewable = new Set(["cemetery", "crematorium", "funeral_director_candida
 const share = (value: number, total: number) => new Intl.NumberFormat("en-GB", {style: "percent", maximumFractionDigits: 1}).format(total ? value / total : 0);
 
 type Summary = {
+  council_venues?: {
+    items: {category: string; published: number; draft: number}[];
+    totals: {published: number; draft: number};
+  };
   items: {category: string; total: number; outcomes: Record<string, number>}[];
 
 };
@@ -53,7 +57,24 @@ export default function ServiceCategorySummary({token}: {token: string}) {
     return counts;
   }, {}) || {};
 
-  return <section className="glass-panel exceptions-panel" aria-labelledby="candidate-categories">
+  const council = summary?.council_venues;
+  return <>
+    {council && <section className="glass-panel exceptions-panel" aria-labelledby="council-venues">
+      <div className="section-heading"><div>
+        <h2 id="council-venues">Council venue listings</h2>
+        <p>Published venues and unpublished drafts. A venue can offer multiple services and counts once in the total.</p>
+      </div></div>
+      <div className="comparison-scroll"><table className="coverage-outcomes">
+        <thead><tr><th>Service</th><th className="coverage-number">Published</th><th className="coverage-number">Unpublished drafts</th></tr></thead>
+        <tbody>{council.items.map(row => <tr key={row.category}>
+          <th scope="row">{({cemetery: "Cemeteries", crematorium: "Crematoria", woodland_burial: "Natural burial grounds"} as Record<string, string>)[row.category] || readable(row.category)}</th>
+          <td className="coverage-number">{format(row.published)}</td><td className="coverage-number">{format(row.draft)}</td>
+        </tr>)}</tbody>
+        <tfoot><tr><th scope="row">Unique venues</th><td className="coverage-number">{format(council.totals.published)}</td>
+          <td className="coverage-number">{format(council.totals.draft)}</td></tr></tfoot>
+      </table></div>
+    </section>}
+    <section className="glass-panel exceptions-panel" aria-labelledby="candidate-categories">
     <div className="section-heading"><div>
       <h2 id="candidate-categories">Overture candidate categories</h2>
       <p>Stored candidate outcomes. Rates use the candidate count for each category.</p>
@@ -78,5 +99,5 @@ export default function ServiceCategorySummary({token}: {token: string}) {
       <tfoot><tr><th scope="row">Total</th><td className="coverage-number">{format(total)}</td>
         <td>{outcomeKeys.map(key => <span className="coverage-total" key={key}>{outcomeLabel[key]} {format(aggregates[key] || 0)} ({share(aggregates[key] || 0, total)})</span>)}</td><td/></tr></tfoot>
     </table></div>}
-  </section>;
+  </section></>;
 }

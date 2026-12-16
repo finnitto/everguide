@@ -254,6 +254,7 @@ def test_corrected_handoff_preserves_original_and_rechecks_effective_address(db)
 
 def test_council_handoff_replay_retains_evidence_on_one_draft(db):
     from app.models import SourceObservation
+    from app.routers import overture
     from app.new_listing_handoff import PreparedCouncilVenue, insert_council_draft
 
     source = {"url": "https://example.gov.uk/cemetery", "excerpt": "Cemetery on High Street", "sha256": "a" * 64}
@@ -269,3 +270,8 @@ def test_council_handoff_replay_retains_evidence_on_one_draft(db):
     assert replay == {"status": "skip_existing_council_venue", "branch_id": created["branch_id"]}
     assert db.query(Branch).one().status == "draft"
     assert db.query(SourceObservation).one().observed_data["venue"] == payload.venue
+    assert overture.service_category_summary(db)["council_venues"]["totals"] == {"published": 0, "draft": 1}
+    events = overture.list_overture_imports(db=db, include_activity=True)["items"]
+    assert [(event["activity_type"], event["activity_name"]) for event in events] == [
+        ("council_handoff", "Example Cemetery"),
+    ]
