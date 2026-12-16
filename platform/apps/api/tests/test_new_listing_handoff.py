@@ -272,6 +272,11 @@ def test_council_handoff_replay_retains_evidence_on_one_draft(db):
     assert db.query(SourceObservation).one().observed_data["venue"] == payload.venue
     assert overture.service_category_summary(db)["council_venues"]["totals"] == {"published": 0, "draft": 1}
     events = overture.list_overture_imports(db=db, include_activity=True)["items"]
-    assert [(event["activity_type"], event["activity_name"]) for event in events] == [
-        ("council_handoff", "Example Cemetery"),
-    ]
+    assert [(event["activity_type"], event["records_processed"]) for event in events] == [("council_handoff", 1)]
+    second = payload.model_copy(update={"venue": {**payload.venue, "name": "Second Cemetery", "postcode": "CM1 1AA"}})
+    insert_council_draft(db, second, reviewer="staging-reviewer")
+    db.commit()
+    events = overture.list_overture_imports(db=db, limit=1, include_activity=True)["items"]
+    assert len(events) == 1
+    assert events[0]["records_processed"] == 2
+    assert events[0]["first_recorded_at"] < events[0]["created_at"]

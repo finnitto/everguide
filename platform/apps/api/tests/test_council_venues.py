@@ -72,7 +72,7 @@ def test_council_publication_ignores_overture_and_shows_each_evidenced_service(m
         }
         history = overture.list_overture_imports(db=db, include_activity=True)["items"]
         event = next(row for row in history if row.get("activity_type") == "council_publication_event")
-        assert event["activity_name"] == payload.name
+        assert event["records_processed"] == 1 and event["status"] == "recorded"
         assert event["created_at"] and "started_at" not in event
         assert len(overture.list_overture_imports(db=db)["items"]) == 1
         assert admin["public_cemeteries"]["total"] == counts["cemetery"]

@@ -18,7 +18,7 @@ import CandidateCorrection, { type CorrectionDecision } from "./CandidateCorrect
 const API = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
 type Candidate = { approved_corrections?:CorrectionDecision|null; correction_available?:boolean; correction_pending?:boolean; correction_values?:Record<string,string|number|null>|null; source_observation_id?:number|null; id:number; provider_id?:number|null; branch_id?:number|null; candidate_name:string; postcode?:string; gers_id:string; outcome:string; listing_status?:"published"|"not_published"; enrichment_approval_action?:{available:boolean;reason?:string|null}; archive?:{reason:string;actor:string;created_at:string}|null; overture_website_url?:string; assessment?:{duplicate_review?:{canonical_candidate_id:number;canonical_gers_id?:string;reason?:string};reasons?:string;publication_gate?:{status?:string;reasons?:string[]}}; first_party_evidence?:{website_url?:string;enrichment_approval?:{status?:string};pricing_enrichment?:{status?:string;last_error?:string;unmatched_prices_skipped?:number};independent_place_identity?:{status?:string;detail?:string;authority?:string;source_url?:string;pages_checked?:number}} };
 type Status = { candidate_count?:number; outcomes?:Record<string,number>; published_providers_from_overture?:number; new_listing_workflow_enabled?:boolean; automatic_enrichment_enabled?:boolean; automatic_publication_enabled?:boolean; council_publication_enabled?:boolean; price_enrichment_enabled?:boolean; feed_enabled?:boolean; feed_schedule?:string; last_feed_check?:{action:string;created_at:string;detail?:{latest_release?:string;release?:string}} };
-type Run = { id:number; activity_type?:string; activity_name?:string|null; ingestion_method?:string; status:string; created_at?:string|null; started_at?:string|null; completed_at?:string|null; records_received:number; records_processed:number; progress?:{candidates_total?:number;candidates_processed?:number;candidates_percent?:number;prices_queued?:number;prices_terminal?:number;prices_pending?:number;retryable_price_failures?:number;price_outcomes?:Record<string,number>}; outcomes?:(Record<string,number> & {_meta?:{run_type?:string;phase?:string}}); error_message?:string };
+type Run = { id:number; activity_type?:string; first_recorded_at?:string|null; ingestion_method?:string; status:string; created_at?:string|null; started_at?:string|null; completed_at?:string|null; records_received:number; records_processed:number; progress?:{candidates_total?:number;candidates_processed?:number;candidates_percent?:number;prices_queued?:number;prices_terminal?:number;prices_pending?:number;retryable_price_failures?:number;price_outcomes?:Record<string,number>}; outcomes?:(Record<string,number> & {_meta?:{run_type?:string;phase?:string}}); error_message?:string };
 
 const activityDateTime = new Intl.DateTimeFormat("en-GB", {
  day: "numeric",
@@ -37,8 +37,12 @@ function ActivityTimestamp({ run }: {run: Run}) {
   return Number.isNaN(date.getTime()) ? null : date;
  }
  if (run.activity_type) {
-  const recorded = instant(run.created_at);
-  return recorded && <dl className="run-times"><div><dt>Recorded</dt><dd><time dateTime={recorded.toISOString()}>{activityDateTime.format(recorded)}</time></dd></div></dl>;
+  const first = instant(run.first_recorded_at);
+  const last = instant(run.created_at);
+  return last && <dl className="run-times">
+   {first && first.getTime() !== last.getTime() && <div><dt>First recorded</dt><dd><time dateTime={first.toISOString()}>{activityDateTime.format(first)}</time></dd></div>}
+   <div><dt>{first && first.getTime() !== last.getTime() ? "Last recorded" : "Recorded"}</dt><dd><time dateTime={last.toISOString()}>{activityDateTime.format(last)}</time></dd></div>
+  </dl>;
  }
  const started = instant(run.started_at);
  const finished = instant(run.completed_at);
@@ -213,15 +217,20 @@ function DirectoryWorkspace() {
        {status?.new_listing_workflow_enabled && <article className="activity-row"><span className="activity-icon" aria-hidden="true"><Icon name="refresh"/></span><div className="activity-details"><h3>Find and prepare new listings</h3><small>Run the configured Overture and council discovery workflow.</small></div><button className="modern-btn soft" disabled={!!busy||(!status?.council_publication_enabled&&(!status?.feed_enabled||!status?.automatic_enrichment_enabled))} onClick={()=>action("prepare","/api/v1/overture/feed/prepare-new")}>{busy==="prepare"?"Starting…":"Find and prepare new listings"}</button></article>}
      </div>
    </section>}
-   {section === "activity" && <section className="glass-panel activity-panel"><div className="section-heading"><div><h2>Recent activity</h2><p>Import, enrichment, draft transfers and publication activity update automatically.</p></div><span className="quiet-chip">Auto-refreshes every 10s</span></div>{runs.length===0?<div className="modern-empty">No activity recorded yet.</div>:<div className="activity-list">{runs.map(run=>{
+   {section === "activity" && <section className="glass-panel activity-panel"><div className="section-heading"><div><h2>Recent activity</h2><p>Workflow runs and daily transfer and publication totals update automatically.</p></div><span className="quiet-chip">Auto-refreshes every 10s</span></div>{runs.length===0?<div className="modern-empty">No activity recorded yet.</div>:<div className="activity-list">{runs.map(run=>{
    if (run.activity_type) {
-    const titles: Record<string,string> = {listing_handoff:"Listing draft transferred", council_handoff:"Council venue draft transferred", council_publication_event:"Council venue published"};
+    const titles: Record<string,string> = {listing_handoff:"Listing draft transfers", council_handoff:"Council venue draft transfers", council_publication_event:"Council venue publications"};
+    const count = number(run.records_processed);
+    const plural = run.records_processed !== 1;
+    const countLabel = run.activity_type === "council_publication_event"
+     ? (plural ? "publications" : "publication")
+     : (plural ? "drafts created" : "draft created");
     return <article className="activity-row" key={`audit-${run.id}`}>
      <span className="activity-icon"><Icon name="check"/></span>
-     <div className="activity-details"><strong>{titles[run.activity_type] || "Directory update"} <span>· Audit #{run.id}</span></strong>
-      <ActivityTimestamp run={run}/>{run.activity_name && <small>{run.activity_name}</small>}
+     <div className="activity-details"><strong>{titles[run.activity_type] || "Directory updates"}</strong>
+      <ActivityTimestamp run={run}/>
      </div>
-     <span className="modern-status">Completed</span>
+     <span className="quiet-chip">{count} {countLabel}</span>
     </article>;
    }
    const isPilot=run.outcomes?._meta?.run_type==="new_listing_pilot";const isNew=isPilot||run.outcomes?._meta?.run_type==="new_listing_scan";const isPub=run.ingestion_method==="automatic_publication";const isPlace=run.ingestion_method==="council_place_discovery";const isCouncilPublish=run.ingestion_method==="council_venue_publication";const isPrice=run.ingestion_method==="manual_price_retry";const isFull=run.ingestion_method==="manual_enrichment_retry";const title=isCouncilPublish?"Council venue publication":isPlace?"Council place checks":isPilot?"New-listing pilot":isNew?"Find and prepare new listings":isPub?"Publication checks":isPrice?"Price retry":isFull?"Enrichment run":"Overture import";const done=run.progress?.candidates_processed??run.records_processed;const total=run.progress?.candidates_total??run.records_received;const failures=run.progress?.retryable_price_failures??run.progress?.price_outcomes?.failed??0;return <article className="activity-row" key={run.id}><span className="activity-icon"><Icon name={isPub?"check":isPrice?"file":"refresh"}/></span><div className="activity-details"><strong>{title} <span>#{run.id}</span></strong><ActivityTimestamp run={run}/><small>{isNew&&run.outcomes?._meta?.phase?`${label(run.outcomes._meta.phase)} · `:""}{number(done)} / {number(total)} {isCouncilPublish ? "council sources checked" : "candidates checked"}{isPub||isCouncilPublish? <> · <b>{number(run.outcomes?.published)} published</b> · {number(run.outcomes?.held)} held for review</>:isPlace?` · ${number(run.outcomes?.matched)} matched · ${number(run.outcomes?.unconfirmed)} unconfirmed · ${number(run.outcomes?.check_failed)} unable to check`:""}{(isPrice||isFull||isNew)?` · ${number(run.progress?.prices_terminal)} / ${number(run.progress?.prices_queued)} price checks complete`:""}</small>{run.error_message&&<small className="row-error">{run.error_message}</small>}{(isFull||isPrice)&&failures>0&&<button className="text-action" disabled={!!busy} onClick={()=>action(`retry-${run.id}`,"/api/v1/overture/pricing-enrichment/retry-failed",{source_run_id:run.id,recheck_no_price_sample:false})}>Retry {failures} failed price checks →</button>}{(isFull||isNew)&&(run.progress?.price_outcomes?.no_prices_found??0)>0&&<button className="text-action" disabled={!!busy} onClick={()=>action(`sample-${run.id}`,"/api/v1/overture/pricing-enrichment/retry-failed",{source_run_id:run.id,recheck_no_price_sample:true})}>Recheck sample →</button>}</div>{active(run.status)&&total>0&&<progress aria-label={`${title} progress`} max={total} value={Math.min(done,total)}/>}<span className={`modern-status ${active(run.status)?"running":run.status==="failed"?"failed":run.status==="cancelled"?"cancelled":""}`}>{label(run.status)}</span></article>})}</div>}{historyLimit<100 && runs.filter(run=>!active(run.status)).length>=historyLimit &&

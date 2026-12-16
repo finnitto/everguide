@@ -850,14 +850,22 @@ def list_overture_imports(limit: int = 20, db: Session = Depends(get_db), includ
         "council_venue_handoff_imported": "council_handoff",
         "council_venue_published": "council_publication_event",
     }
-    events = (db.query(AuditEvent.id, AuditEvent.action, AuditEvent.created_at, Branch.branch_name)
-              .outerjoin(Branch, and_(AuditEvent.entity_type == "branch", AuditEvent.entity_id == Branch.id))
-              .filter(AuditEvent.action.in_(actions), AuditEvent.actor != "system:council_publication")
-              .order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc()).limit(limit))
-    timeline.extend((event.created_at, {
-        "id": event.id, "activity_type": actions[event.action], "status": "completed",
-        "created_at": event.created_at, "activity_name": event.branch_name, "records_received": 1, "records_processed": 1,
-    }) for event in events)
+    # Historical handoffs and reviewer publications have audit timestamps but no run ID.
+    # Roll up by London calendar day without inferring batch boundaries or durations.
+    recorded = AuditEvent.created_at
+    day = func.date(func.timezone("Europe/London", recorded)) if db.get_bind().dialect.name == "postgresql" else func.date(recorded)
+    latest = func.max(recorded)
+    summaries = (db.query(AuditEvent.action, func.max(AuditEvent.id).label("id"),
+                          func.min(recorded).label("first_recorded"), latest.label("last_recorded"),
+                          func.count().label("event_count"))
+                 .filter(AuditEvent.action.in_(actions), AuditEvent.actor != "system:council_publication")
+                 .group_by(day, AuditEvent.action)
+                 .order_by(latest.desc(), func.max(AuditEvent.id).desc()).limit(limit))
+    timeline.extend((summary.last_recorded, {
+        "id": summary.id, "activity_type": actions[summary.action], "status": "recorded",
+        "created_at": summary.last_recorded, "first_recorded_at": summary.first_recorded,
+        "records_received": summary.event_count, "records_processed": summary.event_count,
+    }) for summary in summaries)
     timeline.sort(key=lambda item: item[0], reverse=True)
     return {"items": [_run_dict(row, db) for row in running] + [row for _, row in timeline[:limit]]}
 
