@@ -89,6 +89,7 @@ function DirectoryWorkspace() {
  const {token, rejectToken} = useReviewerSession();
  const [loadedQueue, setLoadedQueue] = useState(false);
  const [historyLimit, setHistoryLimit] = useState(20);
+ const [historySource, setHistorySource] = useState<"environment" | "laptop">("environment");
  const [businessListings, setBusinessListings] = useState(false);
  const [section, setSection] = useState("overview");
  const [branchId, setBranchId] = useState<number>();
@@ -111,6 +112,9 @@ function DirectoryWorkspace() {
   return () => window.removeEventListener("hashchange", sync);
  }, []);
  const [status,setStatus]=useState<Status|null>(null); const [runs,setRuns]=useState<Run[]>([]); const [candidates,setCandidates]=useState<Candidate[]>([]);
+ const laptopHistory = historySource === "laptop";
+ const visibleRuns = runs.filter(run => Boolean(run.laptop_run_id) === laptopHistory);
+
  const [busy,setBusy]=useState(""); const [error,setError]=useState(""); const [notice,setNotice]=useState(""); const [notes,setNotes]=useState<Record<number,string>>({}); const [duplicateTargets,setDuplicateTargets]=useState<Record<number,string>>({}); const [duplicateReasons,setDuplicateReasons]=useState<Record<number,string>>({});
  const [serviceTypes,setServiceTypes]=useState<string[]>([]); const [queue,setQueue]=useState("enrichment"); const [archiveState,setArchiveState]=useState("active"); const [selected,setSelected]=useState<number[]>([]); const [bulkReason,setBulkReason]=useState(""); const [filter,setFilter]=useState(""); const [reason,setReason]=useState(""); const [reasonMode,setReasonMode]=useState("include"); const [offset,setOffset]=useState(0); const [candidateCount,setCandidateCount]=useState(0);
  const request=useCallback(async(path:string,init:RequestInit={})=>{const response=await fetch(`${API}${path}`,{...init,headers:{...((init.headers||{}) as Record<string,string>),Authorization:`Bearer ${token}`}});if(response.status===401){rejectToken();throw new Error("Your reviewer token was rejected or revoked.");}if(!response.ok){let message="The request could not be completed.";try{const data=await response.json();if(typeof data.detail==="string")message=data.detail;}catch{}throw new Error(message);}return response.json();},[token,rejectToken]);
@@ -153,7 +157,7 @@ function DirectoryWorkspace() {
    });
    const [state, activity, review] = await Promise.all([
     request("/api/v1/overture/status", {signal}),
-    request(section === "activity" ? `/api/v1/overture/imports?limit=${historyLimit}&include_activity=true` : "/api/v1/overture/imports", {signal}),
+    request(section === "activity" ? `/api/v1/overture/imports?limit=${historyLimit}&include_activity=true&history_source=${historySource}` : "/api/v1/overture/imports", {signal}),
     section === "exceptions" && !businessListings ? request(reviewPath, {signal}) : null,
    ]);
    if (signal?.aborted) return;
@@ -163,7 +167,7 @@ function DirectoryWorkspace() {
   } catch (e) {
    if (!signal?.aborted) setError(e instanceof Error ? e.message : "Could not load the workspace.");
   }
- }, [request, section, historyLimit, businessListings, queue, offset, filter, reason, reasonMode, archiveState, serviceTypes]);
+ }, [request, section, historyLimit, historySource, businessListings, queue, offset, filter, reason, reasonMode, archiveState, serviceTypes]);
  useEffect(() => {
   const controller = new AbortController();
   const refresh = () => void load(controller.signal);
@@ -219,7 +223,19 @@ function DirectoryWorkspace() {
        {status?.new_listing_workflow_enabled && <article className="activity-row"><span className="activity-icon" aria-hidden="true"><Icon name="refresh"/></span><div className="activity-details"><h3>Find and prepare new listings</h3><small>Run the configured Overture and council discovery workflow.</small></div><button className="modern-btn soft" disabled={!!busy||(!status?.council_publication_enabled&&(!status?.feed_enabled||!status?.automatic_enrichment_enabled))} onClick={()=>action("prepare","/api/v1/overture/feed/prepare-new")}>{busy==="prepare"?"Starting…":"Find and prepare new listings"}</button></article>}
      </div>
    </section>}
-   {section === "activity" && <section className="glass-panel activity-panel"><div className="section-heading"><div><h2>Recent activity</h2><p>Workflow runs and daily transfer and publication totals update automatically.</p></div><span className="quiet-chip">Auto-refreshes every 10s</span></div>{runs.length===0?<div className="modern-empty">No activity recorded yet.</div>:<div className="activity-list">{runs.map(run=>{
+   {section === "activity" && <section className="glass-panel activity-panel">
+    <div className="section-heading"><div>
+     <h2>{laptopHistory ? "Laptop processing history" : "Recent activity"}</h2>
+     <p>{laptopHistory ? "Imported snapshots of completed laptop runs. Totals describe the laptop database." : "Runs, transfers and publications recorded in this environment."}</p>
+    </div><span className="quiet-chip">Auto-refreshes every 10s</span></div>
+    <div className="history-source" role="group" aria-label="Run history source">
+     <button type="button" className="modern-btn soft" aria-pressed={!laptopHistory}
+      onClick={() => {setHistorySource("environment"); setHistoryLimit(20);}}>This environment</button>
+     <button type="button" className="modern-btn soft" aria-pressed={laptopHistory}
+      onClick={() => {setHistorySource("laptop"); setHistoryLimit(20);}}>Laptop processing history</button>
+    </div>
+    {visibleRuns.length === 0 ? <div className="modern-empty">{laptopHistory ? "No laptop runs imported yet." : "No activity recorded yet."}</div> :
+     <div className="activity-list">{visibleRuns.map(run=>{
    if (run.activity_type) {
     const titles: Record<string,string> = {listing_handoff:"Listing draft transfers", council_handoff:"Council venue draft transfers", council_publication_event:"Council venue publications"};
     const count = number(run.records_processed);
@@ -237,7 +253,7 @@ function DirectoryWorkspace() {
      <span className="modern-status">Recorded</span>
     </article>;
    }
-   const isPilot=run.outcomes?._meta?.run_type==="new_listing_pilot";const isNew=isPilot||run.outcomes?._meta?.run_type==="new_listing_scan";const isPub=run.ingestion_method==="automatic_publication";const isPlace=run.ingestion_method==="council_place_discovery";const isCouncilPublish=run.ingestion_method==="council_venue_publication";const isPrice=run.ingestion_method==="manual_price_retry";const isFull=run.ingestion_method==="manual_enrichment_retry";const title=isCouncilPublish?"Council venue publication":isPlace?"Council place checks":isPilot?"New-listing pilot":isNew?"Find and prepare new listings":isPub?"Publication checks":isPrice?"Price retry":isFull?"Enrichment run":"Overture import";const done=run.progress?.candidates_processed??run.records_processed;const total=run.progress?.candidates_total??run.records_received;const failures=run.progress?.retryable_price_failures??run.progress?.price_outcomes?.failed??0;return <article className="activity-row" key={run.laptop_run_id ? `laptop-${run.id}` : run.id}><span className="activity-icon"><Icon name={isPub?"check":isPrice?"file":"refresh"}/></span><div className="activity-details"><strong>{title} <span>{run.laptop_run_id ? `Laptop #${run.laptop_run_id}` : `#${run.id}`}</span></strong><ActivityTimestamp run={run}/><small>{isNew&&run.outcomes?._meta?.phase?`${label(run.outcomes._meta.phase)} · `:""}{number(done)} / {number(total)} {isCouncilPublish ? "council sources checked" : "candidates checked"}{isPub||isCouncilPublish? <>{(!run.laptop_run_id || run.outcomes?.published != null) && <> · <b>{number(run.outcomes?.published)} published</b></>}{(!run.laptop_run_id || run.outcomes?.held != null) && <> · {number(run.outcomes?.held)} held for review</>}</>:isPlace?` · ${number(run.outcomes?.matched)} matched · ${number(run.outcomes?.unconfirmed)} unconfirmed · ${number(run.outcomes?.check_failed)} unable to check`:""}{(isPrice||isFull||isNew)?` · ${number(run.progress?.prices_terminal)} / ${number(run.progress?.prices_queued)} price checks complete`:""}</small>{run.error_message&&<small className="row-error">{run.error_message}</small>}{!run.laptop_run_id&&(isFull||isPrice)&&failures>0&&<button className="text-action" disabled={!!busy} onClick={()=>action(`retry-${run.id}`,"/api/v1/overture/pricing-enrichment/retry-failed",{source_run_id:run.id,recheck_no_price_sample:false})}>Retry {failures} failed price checks →</button>}{!run.laptop_run_id&&(isFull||isNew)&&(run.progress?.price_outcomes?.no_prices_found??0)>0&&<button className="text-action" disabled={!!busy} onClick={()=>action(`sample-${run.id}`,"/api/v1/overture/pricing-enrichment/retry-failed",{source_run_id:run.id,recheck_no_price_sample:true})}>Recheck sample →</button>}</div>{active(run.status)&&total>0&&<progress aria-label={`${title} progress`} max={total} value={Math.min(done,total)}/>}<span className={`modern-status ${active(run.status)?"running":run.status==="failed"?"failed":run.status==="cancelled"?"cancelled":""}`}>{label(run.status)}</span></article>})}</div>}{historyLimit<100 && runs.filter(run=>!active(run.status)).length>=historyLimit &&
+   const isPilot=run.outcomes?._meta?.run_type==="new_listing_pilot";const isNew=isPilot||run.outcomes?._meta?.run_type==="new_listing_scan";const isPub=run.ingestion_method==="automatic_publication";const isPlace=run.ingestion_method==="council_place_discovery";const isCouncilPublish=run.ingestion_method==="council_venue_publication";const isPrice=run.ingestion_method==="manual_price_retry";const isFull=run.ingestion_method==="manual_enrichment_retry";const title=isCouncilPublish?"Council venue publication":isPlace?"Council place checks":isPilot?"New-listing pilot":isNew?"Find and prepare new listings":isPub?"Publication checks":isPrice?"Price retry":isFull?"Enrichment run":"Overture import";const done=run.progress?.candidates_processed??run.records_processed;const total=run.progress?.candidates_total??run.records_received;const failures=run.progress?.retryable_price_failures??run.progress?.price_outcomes?.failed??0;return <article className="activity-row" key={run.laptop_run_id ? `laptop-${run.id}` : run.id}><span className="activity-icon"><Icon name={isPub?"check":isPrice?"file":"refresh"}/></span><div className="activity-details"><strong>{title} <span>{run.laptop_run_id ? `Laptop #${run.laptop_run_id}` : `#${run.id}`}</span></strong><ActivityTimestamp run={run}/><small>{isNew&&run.outcomes?._meta?.phase?`${label(run.outcomes._meta.phase)} · `:""}{number(done)} / {number(total)} {isCouncilPublish ? "council sources checked" : "candidates checked"}{isPub||isCouncilPublish? <>{(!run.laptop_run_id || run.outcomes?.published != null) && <> · <b>{number(run.outcomes?.published)} published</b></>}{(!run.laptop_run_id || run.outcomes?.held != null) && <> · {number(run.outcomes?.held)} held for review</>}</>:isPlace?` · ${number(run.outcomes?.matched)} matched · ${number(run.outcomes?.unconfirmed)} unconfirmed · ${number(run.outcomes?.check_failed)} unable to check`:""}{(isPrice||isFull||isNew)?` · ${number(run.progress?.prices_terminal)} / ${number(run.progress?.prices_queued)} price checks complete`:""}</small>{run.error_message&&<small className="row-error">{run.error_message}</small>}{!run.laptop_run_id&&(isFull||isPrice)&&failures>0&&<button className="text-action" disabled={!!busy} onClick={()=>action(`retry-${run.id}`,"/api/v1/overture/pricing-enrichment/retry-failed",{source_run_id:run.id,recheck_no_price_sample:false})}>Retry {failures} failed price checks →</button>}{!run.laptop_run_id&&(isFull||isNew)&&(run.progress?.price_outcomes?.no_prices_found??0)>0&&<button className="text-action" disabled={!!busy} onClick={()=>action(`sample-${run.id}`,"/api/v1/overture/pricing-enrichment/retry-failed",{source_run_id:run.id,recheck_no_price_sample:true})}>Recheck sample →</button>}</div>{active(run.status)&&total>0&&<progress aria-label={`${title} progress`} max={total} value={Math.min(done,total)}/>}<span className={`modern-status ${active(run.status)?"running":run.status==="failed"?"failed":run.status==="cancelled"?"cancelled":""}`}>{label(run.status)}</span></article>})}</div>}{historyLimit<100 && visibleRuns.filter(run=>!active(run.status)).length>=historyLimit &&
      <div className="history-more"><button type="button" className="modern-btn soft" onClick={()=>setHistoryLimit(limit=>Math.min(100,limit+20))}>Show older runs</button></div>}</section>
    }
    {section === "exceptions" && <nav className="listing-source-nav" aria-label="Listing sources">

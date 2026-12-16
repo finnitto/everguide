@@ -302,7 +302,8 @@ def test_laptop_history_replay_preserves_completed_run_and_creates_no_jobs(db, m
     assert first["counts"] == second["counts"] == {}
     assert first["run_history"] == {"imported": 1, "already_present": 0}
     assert second["run_history"] == {"imported": 0, "already_present": 1}
-    row, = overture.list_overture_imports(db=db, include_activity=True)["items"]
+    assert overture.list_overture_imports(db=db, include_activity=True)["items"] == []
+    row, = overture.list_overture_imports(db=db, history_source="laptop")["items"]
     assert row["laptop_run_id"] == 3 and row["started_at"] == laptop_run.started_at
     assert row["completed_at"] == laptop_run.completed_at and row["records_processed"] == 6203
     assert (row["outcomes"]["published"], row["outcomes"]["held"]) == (4113, 2090)

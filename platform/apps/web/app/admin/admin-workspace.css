@@ -513,3 +513,6 @@
 .admin-workspace .history-more { display: flex; justify-content: center; padding-top: 16px; }
 .admin-workspace .listing-source-nav { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
 .admin-workspace .listing-source-nav a[aria-current="page"] { background: #e5f0e9; border-color: #a9c8b8; }
+
+.admin-workspace .history-source { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
+.admin-workspace .history-source [aria-pressed="true"] { background: #e4f0e9; border-color: #83ae97; color: #174c38; }

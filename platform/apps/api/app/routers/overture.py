@@ -4,7 +4,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from io import StringIO
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, StringConstraints
-from typing import Annotated
+from typing import Annotated, Literal
 from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import Response
 from sqlalchemy import func, distinct, text, or_, and_, exists, not_, String, cast
@@ -850,9 +850,16 @@ def queue_overture_processing(reviewer: str = Depends(require_identity_reviewer)
 
 
 @router.get("/imports", dependencies=[Depends(require_identity_reviewer)])
-def list_overture_imports(limit: int = 20, db: Session = Depends(get_db), include_activity: bool = False):
-    active_states = ["queued", "running", "processing", "price_enrichment"]
+def list_overture_imports(limit: int = 20, db: Session = Depends(get_db), include_activity: bool = False,
+                          history_source: Literal["environment", "laptop"] = "environment"):
     limit = min(max(limit, 1), 100)
+    if history_source == "laptop":
+        finished = AuditEvent.detail["completed_at"].as_string()
+        history = (db.query(AuditEvent.id, AuditEvent.detail).filter_by(action=RUN_HISTORY_ACTION)
+                   .order_by(finished.desc(), AuditEvent.id.desc()).limit(limit))
+        return {"items": [LaptopRun.model_validate(detail).history_item(audit_id) for audit_id, detail in history]}
+
+    active_states = ["queued", "running", "processing", "price_enrichment"]
     running = db.query(OvertureImportRun).filter(OvertureImportRun.status.in_(active_states)).order_by(OvertureImportRun.id.desc()).all()
     recent = db.query(OvertureImportRun).filter(~OvertureImportRun.status.in_(active_states))
     if not include_activity:
@@ -882,15 +889,7 @@ def list_overture_imports(limit: int = 20, db: Session = Depends(get_db), includ
         "created_at": summary.last_recorded, "first_recorded_at": summary.first_recorded,
         "records_received": summary.event_count, "records_processed": summary.event_count,
     }) for summary in summaries)
-    laptop_finished = AuditEvent.detail["completed_at"].as_string()
-    laptop_history = (db.query(AuditEvent.id, AuditEvent.detail).filter_by(action=RUN_HISTORY_ACTION)
-                      .order_by(laptop_finished.desc(), AuditEvent.id.desc()).limit(limit))
-    for audit_id, detail in laptop_history:
-        run = LaptopRun.model_validate(detail)
-        timeline.append((run.completed_at, run.history_item(audit_id)))
-    # SQLite test and local databases can return naive UTC timestamps.
-    timeline.sort(key=lambda item: item[0].replace(tzinfo=timezone.utc) if item[0].tzinfo is None else item[0],
-                  reverse=True)
+    timeline.sort(key=lambda item: item[0], reverse=True)
     return {"items": [_run_dict(row, db) for row in running] + [row for _, row in timeline[:limit]]}
 
 

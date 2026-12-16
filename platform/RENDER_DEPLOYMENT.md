@@ -103,7 +103,7 @@ python -m app.handoff_preview_client --run-history-only --history-run-id 1 --his
 python -m app.handoff_preview_client --upload-jsonl laptop-history --report laptop-history-report.jsonl
 ```
 
-The checksum-verified `run-history.jsonl` sidecar contains timestamps and stored aggregate counts. Render stores a read-only snapshot, labels it **Laptop** in Run history, and skips an identical replay. Historical publication counts describe the laptop run. Staging publication and draft counts remain available in Directory coverage. The history endpoint uses reviewer authentication and creates no listings or jobs.
+The checksum-verified `run-history.jsonl` sidecar contains timestamps and stored aggregate counts. Render stores a read-only snapshot, shows it under **Laptop processing history** in Run history, and skips an identical replay. Historical publication counts describe the laptop run. Staging publication and draft counts remain available in Directory coverage. The history endpoint uses reviewer authentication and creates no listings or jobs.
 
 
 Hosted-to-laptop job initiation, end-to-end staging validation, full transfer progress in the admin portal and a production publication/cutover process are **not yet implemented**. The current preview and matching rules cannot guarantee all possible duplicates are detected. The existing related-service pilot is Thurrock-specific, and other existing processing commands must not be assumed to satisfy the new-only restrictions. Do not enable handoff or run it against production until the remaining safeguards are implemented and tested. Overture-only discovery may not provide comprehensive repatriation coverage; registration remains available.
