@@ -309,3 +309,39 @@ def test_laptop_history_replay_preserves_completed_run_and_creates_no_jobs(db, m
     assert (row["outcomes"]["published"], row["outcomes"]["held"]) == (4113, 2090)
     assert overture.list_overture_imports(db=db)["items"] == []
     assert db.query(Branch).count() == 0
+
+
+def test_verified_council_jsonl_publication_is_atomic_and_replay_safe(db, monkeypatch, tmp_path):
+    from fastapi import HTTPException
+    from app import handoff_preview_client as client
+    from app.config import settings
+    from app.new_listing_handoff import PreparedCouncilVenue
+    from app.routers import overture
+
+    monkeypatch.setattr(settings, "new_listing_handoff_enabled", True)
+    monkeypatch.setattr(settings, "overture_auto_publish", False)
+    source = {"url": "https://example.gov.uk/cemetery", "excerpt": "Cemetery on High Street", "sha256": "a" * 64}
+    record = {"kind": "council_venue", "venue": {
+        "name": "Example Cemetery", "authority": "example.gov.uk", "address_line_1": "High Street",
+        "town_city": "Rayleigh", "postcode": "SS6 7AA", "latitude": 51.5, "longitude": 0.6,
+        "point_source": "council_map_link", "services": {"cemetery": True},
+        "location_source": source, "service_sources": {"cemetery": source},
+    }}
+    monkeypatch.setattr(client, "load_council_venues", lambda _: [record])
+    monkeypatch.setattr(client, "transfer_draft", lambda _, __, payload, *, publish_council:
+                        overture.receive_new_listing_draft(PreparedCouncilVenue.model_validate(payload), "reviewer", db,
+                                                          publish_council=publish_council))
+    export = tmp_path / "verified"
+    client.export_jsonl(export, None)
+    first = client.upload_jsonl(export, tmp_path / "first.jsonl", "https://example.test", "token", publish_council=True)
+    second = client.upload_jsonl(export, tmp_path / "second.jsonl", "https://example.test", "token", publish_council=True)
+    assert first["counts"] == {"published": 1}
+    assert second["counts"] == {"skip_existing_council_venue": 1}
+    assert db.query(Branch).one().status == "published"
+    blocked = {**record["venue"], "name": "Another Cemetery", "authority": "other.gov.uk"}
+    result = overture.receive_new_listing_draft(PreparedCouncilVenue(kind="council_venue", venue=blocked),
+                                                "reviewer", db, publish_council=True)
+    assert result["status"] == "review"
+    assert db.query(Branch).count() == 1
+    with pytest.raises(HTTPException, match="Only verified council venues"):
+        overture.receive_new_listing_draft(prepared(), "reviewer", db, publish_council=True)

@@ -96,6 +96,10 @@ An Overture export includes eligible reviewer-approved field corrections. The de
 
 To export the latest accepted council observations for published local venues, use `--council-venues --export-jsonl council-export --limit 3`. Council exports are snapshots of accepted venue evidence. Upload with the same `--upload-jsonl` command. Staging creates private provider and branch drafts with pending council observations. Replaying a council snapshot skips the same venue identities. Possible matches to other branches or pending registrations are held for review.
 
+For a verified council release, add `--publish-council` to `--upload-jsonl` while the staging handoff is enabled. Each record uses the accepted council evidence exported from the laptop. Staging checks its identity and possible duplicates before publishing. The insert and publication commit together, and a repeat upload skips already-published venues. Holds appear in the upload report. Existing council exports can still be uploaded as drafts by omitting the publication option.
+
+For an England-wide Overture draft export, add `--include-laptop-published` to the completed local scan export. This includes both enrichment-approved and laptop auto-published candidates. Preparation holds and destination duplicate checks still apply, and Overture uploads create private drafts.
+
 Completed laptop runs can travel with a listing export by adding `--history-run-id` once per run and `--history-source-id` with a stable UUID for that database. Reuse the same UUID when re-exporting from that database. To transfer history alone, use:
 
 ```shell

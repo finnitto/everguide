@@ -1,7 +1,7 @@
 """Screen or transfer drafts from a completed local new-listing run.
 
 Set WAYLANTA_DESTINATION_URL and WAYLANTA_REVIEWER_TOKEN in the environment.
-The default is a read-only preview. --transfer inserts drafts, never publishes.
+The default is a read-only preview. Only explicit council JSONL publication can publish.
 """
 import argparse
 from collections import Counter
@@ -46,10 +46,12 @@ def preview_batch(base_url: str, token: str, records: list[dict], *, opener=None
     return result
 
 
-def transfer_draft(base_url: str, token: str, prepared: dict, *, opener=None) -> dict:
+def transfer_draft(base_url: str, token: str, prepared: dict, *, opener=None, publish_council: bool = False) -> dict:
     if not token.strip():
         raise ValueError("A reviewer token is required")
     endpoint = destination_endpoint(base_url).replace("/handoff/preview", "/handoff/drafts")
+    if publish_council:
+        endpoint += "?publish_council=true"
     request = Request(endpoint, data=json.dumps(prepared).encode("utf-8"), method="POST",
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
     with (opener or build_opener(_RejectRedirects())).open(request, timeout=30) as response:
@@ -59,12 +61,13 @@ def transfer_draft(base_url: str, token: str, prepared: dict, *, opener=None) ->
     result = json.loads(body)
     if not isinstance(result, dict) or result.get("status") not in {
         "inserted_draft", "skip_existing_overture_id", "skip_existing_council_venue", "review",
+        *(("published",) if publish_council else ()),
     }:
         raise ValueError("Invalid destination response")
     return result
 
 
-def load_run(run_id: int, *, include_prices: bool, limit: int | None = None):
+def load_run(run_id: int, *, include_prices: bool, limit: int | None = None, include_laptop_published: bool = False):
     preparation_holds = []
     from app.database import SessionLocal
     from app.models import OvertureCandidate, OvertureImportRun, PricingEvidence
@@ -77,8 +80,12 @@ def load_run(run_id: int, *, include_prices: bool, limit: int | None = None):
             raise ValueError("The local run is not a new-listing scan")
         if run.status != "completed":
             raise ValueError("Finish the local run before previewing its listings")
-        candidates = (db.query(OvertureCandidate).filter_by(last_import_run_id=run.id,
-                      outcome="enrichment_approved").order_by(OvertureCandidate.id).all())
+        outcomes = ["enrichment_approved"]
+        if include_laptop_published:
+            outcomes.append("auto_approved_published")
+        candidates = (db.query(OvertureCandidate).filter(
+            OvertureCandidate.last_import_run_id == run.id, OvertureCandidate.outcome.in_(outcomes),
+        ).order_by(OvertureCandidate.id).yield_per(100))
         records = []
         for candidate in candidates:
             if limit is not None and len(records) >= limit:
@@ -161,7 +168,7 @@ def transfer_run_history(destination: str, token: str, runs: list[dict]) -> dict
 
 
 def export_jsonl(directory: Path, run_id: int | None, limit: int | None = None, *,
-                 history_run_ids=(), source_id=None, history_only=False) -> dict:
+                 history_run_ids=(), source_id=None, history_only=False, include_laptop_published=False) -> dict:
     if bool(history_run_ids) != bool(source_id) or len(history_run_ids) > 100 or (history_only and not history_run_ids):
         raise ValueError("Select up to 100 history runs and provide a stable source UUID")
     history = []
@@ -173,7 +180,8 @@ def export_jsonl(directory: Path, run_id: int | None, limit: int | None = None, 
     elif run_id is None:
         records, holds, release = load_council_venues(limit), [], None
     else:
-        records, holds, release = load_run(run_id, include_prices=True, limit=limit)
+        workload = {"include_laptop_published": True} if include_laptop_published else {}
+        records, holds, release = load_run(run_id, include_prices=True, limit=limit, **workload)
     directory.mkdir()
     digest = hashlib.sha256()
     with (directory / "listings.jsonl").open("xb") as output:
@@ -196,7 +204,7 @@ def export_jsonl(directory: Path, run_id: int | None, limit: int | None = None, 
     return manifest
 
 
-def upload_jsonl(directory: Path, report: Path, destination: str, token: str) -> dict:
+def upload_jsonl(directory: Path, report: Path, destination: str, token: str, *, publish_council: bool = False) -> dict:
     from app.new_listing_handoff import PreparedCouncilVenue, PreparedListing, council_handoff_identity
 
     destination_endpoint(destination)
@@ -208,6 +216,8 @@ def upload_jsonl(directory: Path, report: Path, destination: str, token: str) ->
     source = manifest.get("source_kind", "overture")
     if source not in {"overture", "council_venue"}:
         raise ValueError("Unsupported handoff source")
+    if publish_council and (source != "council_venue" or not manifest.get("record_count")):
+        raise ValueError("Council publication requires a non-empty council venue export")
     history = []
     if "run_history" in manifest:
         from app.handoff_run_history import LaptopRun
@@ -246,22 +256,29 @@ def upload_jsonl(directory: Path, report: Path, destination: str, token: str) ->
         with report.open("x", encoding="utf-8", newline="\n") as output:
             for line in listings:
                 prepared = json.loads(line)
-                result = submit_draft(destination, token, prepared)
+                if publish_council:
+                    result = submit_draft(destination, token, prepared, publish_council=True)
+                else:
+                    result = submit_draft(destination, token, prepared)
                 output.write(json.dumps(result, ensure_ascii=False) + "\n")
                 output.flush()
                 counts[result["status"]] += 1
             if history:
                 run_counts = transfer_run_history(destination, token, [row.model_dump(mode="json") for row in history])
                 output.write(json.dumps({"run_history": run_counts}) + "\n")
-    result = {"status": "draft_transfer", "counts": dict(counts), "report": str(report)}
+    result = {"status": "council_publication" if publish_council else "draft_transfer",
+              "counts": dict(counts), "report": str(report)}
     if history:
         result["run_history"] = run_counts
     return result
 
 
-def submit_draft(destination: str, token: str, prepared: dict) -> dict:
+def submit_draft(destination: str, token: str, prepared: dict, *, publish_council: bool = False) -> dict:
     try:
-        result = transfer_draft(destination, token, prepared)
+        if publish_council:
+            result = transfer_draft(destination, token, prepared, publish_council=True)
+        else:
+            result = transfer_draft(destination, token, prepared)
     except HTTPError as exc:
         if exc.code != 422:
             raise
@@ -287,7 +304,13 @@ def main():
     parser.add_argument("--report", type=Path, help="New JSONL report file for this upload attempt")
     parser.add_argument("--history-run-id", type=int, action="append", default=[], help="Completed laptop run ID to include; repeat for several runs")
     parser.add_argument("--history-source-id", type=UUID, help="Stable UUID identifying the laptop database")
+    parser.add_argument("--publish-council", action="store_true", help="Publish verified council venues that pass destination checks")
+    parser.add_argument("--include-laptop-published", action="store_true", help="Include locally published Overture records in a draft export")
     args = parser.parse_args()
+    if args.publish_council and not args.upload_jsonl:
+        parser.error("--publish-council requires --upload-jsonl")
+    if args.include_laptop_published and (not args.export_jsonl or args.run_id is None):
+        parser.error("--include-laptop-published requires --run-id and --export-jsonl")
     if (args.history_run_id or args.history_source_id or args.run_history_only) and not args.export_jsonl:
         parser.error("Run history options require --export-jsonl")
     if args.transfer and args.run_id is None:
@@ -303,12 +326,12 @@ def main():
     if args.export_jsonl:
         print(json.dumps(export_jsonl(args.export_jsonl, args.run_id, args.limit,
                                      history_run_ids=args.history_run_id, source_id=args.history_source_id,
-                                     history_only=args.run_history_only), indent=2))
+                                     history_only=args.run_history_only, include_laptop_published=args.include_laptop_published), indent=2))
         return
     destination = os.environ.get("WAYLANTA_DESTINATION_URL", "")
     token = os.environ.get("WAYLANTA_REVIEWER_TOKEN", "")
     if args.upload_jsonl:
-        print(json.dumps(upload_jsonl(args.upload_jsonl, args.report, destination, token), indent=2))
+        print(json.dumps(upload_jsonl(args.upload_jsonl, args.report, destination, token, publish_council=args.publish_council), indent=2))
         return
     if args.batch:
         records = json.loads(Path(args.batch).read_text(encoding="utf-8"))

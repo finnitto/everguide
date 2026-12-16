@@ -127,15 +127,34 @@ def preview_new_listing_handoff(payload: NewListingPreviewPayload, db: Session =
 
 @router.post("/handoff/drafts")
 def receive_new_listing_draft(payload: PreparedListing | PreparedCouncilVenue,
-                              reviewer: str = Depends(require_identity_reviewer), db: Session = Depends(get_db)):
-    """Insert only a new draft; recheck the destination inside the transaction."""
+                              reviewer: str = Depends(require_identity_reviewer), db: Session = Depends(get_db),
+                              publish_council: bool = False):
+    """Transfer one listing; optionally publish accepted laptop council evidence atomically."""
     if not settings.new_listing_handoff_enabled:
         raise HTTPException(409, "The new-listing handoff is not enabled on this destination.")
     if settings.overture_auto_publish:
         raise HTTPException(409, "Disable automatic publication before accepting draft transfers.")
+    if publish_council and not isinstance(payload, PreparedCouncilVenue):
+        raise HTTPException(422, "Only verified council venues may publish through the handoff.")
     try:
         insert = insert_council_draft if isinstance(payload, PreparedCouncilVenue) else insert_prepared_draft
         result = insert(db, payload, reviewer=reviewer)
+        if publish_council and result["status"] in {"inserted_draft", "skip_existing_council_venue"}:
+            from app.routers.council_venues import publish_laptop_verified_draft
+
+            branch = db.get(Branch, result["branch_id"])
+            provider = db.get(Provider, branch.provider_id) if branch else None
+            if branch and provider and branch.status == provider.status == "published":
+                db.rollback()
+                return result
+            try:
+                db.flush()
+                return publish_laptop_verified_draft(result["branch_id"], payload, reviewer, db)
+            except HTTPException as exc:
+                if exc.status_code not in (409, 422):
+                    raise
+                db.rollback()
+                return {"status": "review", "reasons": [exc.detail]}
         if result["status"] == "inserted_draft":
             db.commit()
         else:
