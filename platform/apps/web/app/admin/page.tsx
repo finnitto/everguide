@@ -36,21 +36,23 @@ function ActivityTimestamp({ run }: {run: Run}) {
   const date = new Date(/(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? value : value + "Z");
   return Number.isNaN(date.getTime()) ? null : date;
  }
- if (run.activity_type) {
-  const first = instant(run.first_recorded_at);
-  const last = instant(run.created_at);
-  return last && <dl className="run-times">
-   {first && first.getTime() !== last.getTime() && <div><dt>First recorded</dt><dd><time dateTime={first.toISOString()}>{activityDateTime.format(first)}</time></dd></div>}
-   <div><dt>{first && first.getTime() !== last.getTime() ? "Last recorded" : "Recorded"}</dt><dd><time dateTime={last.toISOString()}>{activityDateTime.format(last)}</time></dd></div>
-  </dl>;
- }
- const started = instant(run.started_at);
- const finished = instant(run.completed_at);
+ const isRecordedActivity = Boolean(run.activity_type);
+ const started = instant(isRecordedActivity ? run.first_recorded_at : run.started_at);
+ const finished = instant(isRecordedActivity ? run.created_at : run.completed_at);
  const minutes = started && finished ? Math.floor((finished.getTime() - started.getTime()) / 60_000) : null;
  const duration = minutes == null || minutes < 0 ? null
    : minutes === 0 ? "Under 1 min"
    : minutes < 60 ? minutes + " min"
    : Math.floor(minutes / 60) + "h " + (minutes % 60) + "m";
+ if (isRecordedActivity) {
+  if (!finished) return null;
+  const hasWindow = started && started.getTime() < finished.getTime();
+  return <dl className="run-times">
+   {hasWindow && <div><dt>First recorded</dt><dd><time dateTime={started.toISOString()}>{activityDateTime.format(started)}</time></dd></div>}
+   <div><dt>{hasWindow ? "Last recorded" : "Recorded"}</dt><dd><time dateTime={finished.toISOString()}>{activityDateTime.format(finished)}</time></dd></div>
+   {hasWindow && duration && <div><dt>Recorded span</dt><dd>{duration}</dd></div>}
+  </dl>;
+ }
  return <dl className="run-times">
   <div><dt>Started</dt><dd>{started ? <time dateTime={started.toISOString()}>{activityDateTime.format(started)}</time> : run.status === "queued" ? "Queued" : "Unavailable"}</dd></div>
   <div><dt>Finished</dt><dd>{finished ? <time dateTime={finished.toISOString()}>{activityDateTime.format(finished)}</time> : active(run.status) ? "Pending" : "Unavailable"}</dd></div>
@@ -222,15 +224,17 @@ function DirectoryWorkspace() {
     const titles: Record<string,string> = {listing_handoff:"Listing draft transfers", council_handoff:"Council venue draft transfers", council_publication_event:"Council venue publications"};
     const count = number(run.records_processed);
     const plural = run.records_processed !== 1;
-    const countLabel = run.activity_type === "council_publication_event"
-     ? (plural ? "publications" : "publication")
+    const isPublication = run.activity_type === "council_publication_event";
+    const outcome = isPublication
+     ? (plural ? "council venues published" : "council venue published")
      : (plural ? "drafts created" : "draft created");
     return <article className="activity-row" key={`audit-${run.id}`}>
      <span className="activity-icon"><Icon name="check"/></span>
      <div className="activity-details"><strong>{titles[run.activity_type] || "Directory updates"}</strong>
       <ActivityTimestamp run={run}/>
+      <small><b>{count} {outcome}</b></small>
      </div>
-     <span className="quiet-chip">{count} {countLabel}</span>
+     <span className="modern-status">Recorded</span>
     </article>;
    }
    const isPilot=run.outcomes?._meta?.run_type==="new_listing_pilot";const isNew=isPilot||run.outcomes?._meta?.run_type==="new_listing_scan";const isPub=run.ingestion_method==="automatic_publication";const isPlace=run.ingestion_method==="council_place_discovery";const isCouncilPublish=run.ingestion_method==="council_venue_publication";const isPrice=run.ingestion_method==="manual_price_retry";const isFull=run.ingestion_method==="manual_enrichment_retry";const title=isCouncilPublish?"Council venue publication":isPlace?"Council place checks":isPilot?"New-listing pilot":isNew?"Find and prepare new listings":isPub?"Publication checks":isPrice?"Price retry":isFull?"Enrichment run":"Overture import";const done=run.progress?.candidates_processed??run.records_processed;const total=run.progress?.candidates_total??run.records_received;const failures=run.progress?.retryable_price_failures??run.progress?.price_outcomes?.failed??0;return <article className="activity-row" key={run.id}><span className="activity-icon"><Icon name={isPub?"check":isPrice?"file":"refresh"}/></span><div className="activity-details"><strong>{title} <span>#{run.id}</span></strong><ActivityTimestamp run={run}/><small>{isNew&&run.outcomes?._meta?.phase?`${label(run.outcomes._meta.phase)} · `:""}{number(done)} / {number(total)} {isCouncilPublish ? "council sources checked" : "candidates checked"}{isPub||isCouncilPublish? <> · <b>{number(run.outcomes?.published)} published</b> · {number(run.outcomes?.held)} held for review</>:isPlace?` · ${number(run.outcomes?.matched)} matched · ${number(run.outcomes?.unconfirmed)} unconfirmed · ${number(run.outcomes?.check_failed)} unable to check`:""}{(isPrice||isFull||isNew)?` · ${number(run.progress?.prices_terminal)} / ${number(run.progress?.prices_queued)} price checks complete`:""}</small>{run.error_message&&<small className="row-error">{run.error_message}</small>}{(isFull||isPrice)&&failures>0&&<button className="text-action" disabled={!!busy} onClick={()=>action(`retry-${run.id}`,"/api/v1/overture/pricing-enrichment/retry-failed",{source_run_id:run.id,recheck_no_price_sample:false})}>Retry {failures} failed price checks →</button>}{(isFull||isNew)&&(run.progress?.price_outcomes?.no_prices_found??0)>0&&<button className="text-action" disabled={!!busy} onClick={()=>action(`sample-${run.id}`,"/api/v1/overture/pricing-enrichment/retry-failed",{source_run_id:run.id,recheck_no_price_sample:true})}>Recheck sample →</button>}</div>{active(run.status)&&total>0&&<progress aria-label={`${title} progress`} max={total} value={Math.min(done,total)}/>}<span className={`modern-status ${active(run.status)?"running":run.status==="failed"?"failed":run.status==="cancelled"?"cancelled":""}`}>{label(run.status)}</span></article>})}</div>}{historyLimit<100 && runs.filter(run=>!active(run.status)).length>=historyLimit &&
