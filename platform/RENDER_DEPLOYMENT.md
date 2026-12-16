@@ -1,19 +1,24 @@
 # Preparing Waylanta for Render
 
-This is a deployment preparation guide, not a provisioned or validated production deployment. The repository-root `render.yaml` defines a staging-first Blueprint with paid resources; review the plan and costs before creating it. Keep the existing local Docker Compose environment for development. Create separate Render resources and credentials for staging and production; never point a preview at the live database.
+The repository-root `render.yaml` defines four paid resources for staging. Use separate resources and credentials for production. Keep England-wide discovery, import and enrichment on the laptop with the local Docker Compose stack.
 
-## Service layout
+## Base staging and monthly cost
 
-- A web service built from `apps/web/Dockerfile`.
-- An API service built from `apps/api/Dockerfile`, with a health check at `/health/ready`.
-- A Celery worker and exactly one Celery Beat scheduler, built from the API image. Keep scheduled import, enrichment and publication switches disabled until the migration and checks are complete. Size the import worker based on measured memory usage; the local concurrency of eight is not a safe default for a small cloud instance.
-- Managed PostgreSQL with PostGIS enabled, and a persistent Redis-compatible queue. Keep both private. Configure the queue to avoid evicting jobs and monitor its capacity.
+| Resource | Plan | Monthly base |
+| --- | --- | ---: |
+| Next.js web | `0.5c-512mb` | $7 |
+| FastAPI | `0.5c-512mb` | $7 |
+| Private PostgreSQL with PostGIS | `0.5c-1g` | $19 |
+| Private persistent Key Value | `256mb` | $10 |
+| **Total** | | **$43** |
 
-Use one region for the API, database, queue and workers. Render provides a Frankfurt region but no UK region as of December 2026. Confirm the preferred data location before creating resources.
+Estimates are in USD before storage, bandwidth, tax and any workspace charges. Confirm rates before provisioning. Key Value uses `noeviction` and journal/snapshot persistence. The Blueprint has no standing Celery worker or scheduler. Check the service list and billing separately if a previously provisioned staging environment includes either service. [Render pricing](https://render.com/pricing)
+
+Keep the services in one region. The Blueprint uses Frankfurt. Set staging access restrictions and verify the data location before loading non-public data.
 
 ## Configuration to validate
 
-- The Blueprint supplies Render's PostgreSQL connection string to the API and workers; the application normalises it to the `postgresql+psycopg://` SQLAlchemy scheme. The API's paid pre-deploy command runs migrations, including the PostGIS migration, before the new API starts. Run and verify migrations and restoration in staging first; do not make workers run migrations.
+- The Blueprint supplies Render's PostgreSQL connection string to the API; the application normalises it to the `postgresql+psycopg://` SQLAlchemy scheme. The API's paid pre-deploy command runs migrations, including the PostGIS migration, before the new API starts. Run and verify migrations and restoration in staging first; do not make workers run migrations.
 - The Blueprint points `REDIS_URL`, `CELERY_BROKER_URL`, and `CELERY_RESULT_BACKEND` at the same persistent Key Value instance and its default logical database. Validate queue isolation, persistence and rate limiting in staging before enabling jobs. Local Compose retains its existing logical databases 0, 1 and 2.
 - If the browser uses a separate API origin, set `CORS_ALLOWED_ORIGINS` to an explicit comma-separated list of allowed website origins. Do not use a wildcard with credentials.
 - Build the frontend with `NEXT_PUBLIC_API_BASE_URL` set to the public HTTPS API origin or a correctly configured same-origin proxy. This setting is compiled into browser code; setting it only on the running container is insufficient. Configure `DIRECTORY_INTERNAL_API_URL` for server-rendered directory pages to reach the API.
@@ -21,7 +26,7 @@ Use one region for the API, database, queue and workers. Render provides a Frank
 - Set reviewer credentials and other sensitive settings using Render's secret management. Never commit credentials or database URLs to the repository.
 - Ensure the API listens on Render's assigned `PORT`, with HTTPS and authentication configured for administrative routes. Review any public API exposure, origin rules and provider account flows before launch.
 - Render supplies service environment variables as Docker build arguments when the Dockerfile declares matching `ARG`s. After changing `NEXT_PUBLIC_API_BASE_URL` or `WAYLANTA_SEARCH_INDEXING`, rebuild the website image; a restart alone is not enough.
-- The Blueprint disables automatic deployment and scheduled jobs, including the active-run watchdog. Restore the desired processing and publication settings explicitly in the shared environment group after data migration and verification. The scheduler must run as a single instance.
+- The Blueprint disables automatic deploys, discovery, enrichment, publication, the watchdog and draft handoff. Keep the processing flags disabled in base staging. Enable draft handoff only for a protected, explicit transfer test.
 
 ## Release and data migration
 
@@ -29,19 +34,38 @@ Use one region for the API, database, queue and workers. Render provides a Frank
 2. Create a backup of the existing local database and test restoring it into staging. Run migrations and compare published listing counts, location searches, prices and representative profiles. The Git repository does not contain the current listing database.
 3. Verify administrative access, provider onboarding, queue operation and rollback/restore using test accounts and staging data. Keep automated jobs disabled until verified.
 4. Prepare production resources and restore the approved data using a planned cutover, accounting for changes made after the backup. Validate before routing the domain.
-5. Point the domain to the production service, verify HTTPS, health checks and representative searches, then enable scheduled jobs deliberately. Monitor usage, errors and spending.
+5. Point the domain to the production service, verify HTTPS, health checks and representative searches, then monitor usage, errors and spending.
 
 The Blueprint has not yet been validated by Render or deployed. Production networking and secret configuration, backup/restore, migration execution and an end-to-end staging test remain to be verified. Separate staging and production require distinct resources, secrets and public origins; the Blueprint's prompted values and fixed resource names must be adapted for each environment. Confirm staging is access-restricted as well as non-indexable before loading any non-public data.
 
-## Planned local processing: new listings only
+## Staging workflow verification
 
-The intended cost-saving workflow runs Overture discovery and any checks for newly discovered records on the laptop. Its scope is funeral directors, direct cremation and repatriation specialists, cemeteries, crematoria and natural burial grounds. Candidate evidence must establish the appropriate category; ambiguous records are exceptions. An Overture category's availability and coverage must be checked rather than assumed.
+1. Deploy the API and confirm that its pre-deploy migration finished. Check `alembic current` against the deployed revision's `alembic heads`, verify PostGIS with `SELECT PostGIS_Full_Version()`, and confirm `/health/ready` returns HTTP 200. Deploy the web service and verify directory search and reviewer access.
+2. For a queue smoke test, use a [Render one-off job](https://render.com/docs/one-off-jobs) based on the staging API image. Start Celery with `celery -A app.celery_app:celery_app worker --loglevel=INFO --concurrency=1 -Q staging-smoke`. From a staging shell, send `everguide.system.ping` to `staging-smoke` using `celery_app.send_task("everguide.system.ping", queue="staging-smoke")` and confirm its result. Cancel the temporary job when done. It is billed while running.
+3. Use a disposable staging dataset for checks that write records. Match the worker revision and configuration to the API and verify the queue drains and run records reach their expected terminal states. For a test specifically covering scheduled recovery or publication, run exactly one temporary Beat process with only the intended schedule enabled. End temporary compute after validation and restore the base staging flags.
+
+## Scaling as concurrent usage grows
+
+Start with one web instance and one API instance. Load-test postcode and radius searches, map browsing and profile views with representative data. Record request rate, p95 latency, errors, API and web CPU and memory, and database connections and slow queries. Use the same workload at each concurrency step so results are comparable.
+
+| Observation | First scaling action |
+| --- | --- |
+| Web rendering saturates while the API remains healthy | Increase web instance capacity or add a web replica. Check cache behaviour after the change. |
+| API CPU or memory saturates while Postgres has spare capacity | Increase the API plan or add an API replica. Check total database connections across replicas. |
+| Radius search slows and Postgres shows query or I/O pressure | Inspect query plans and indexes first, then resize Postgres if needed. Measure again before adding API capacity. |
+| Sustained traffic bursts require automatic scaling | Start with manual replicas and measure them. Render autoscaling requires a Pro workspace or higher. Set a replica ceiling and check database connection limits before enabling it. |
+
+Track spend and rerun the same load test after each change. [Render service scaling](https://render.com/docs/scaling)
+
+## Laptop processing and draft handoff
+
+Run England-wide Overture imports, council discovery and enrichment on the laptop. The local new-listing workflow checks newly discovered records. Its scope is funeral directors, direct cremation and repatriation specialists, cemeteries, crematoria and natural burial grounds. Candidate evidence must establish the appropriate category; ambiguous records are exceptions. An Overture category's availability and coverage must be checked rather than assumed.
 
 Existing public or unpublished providers, places, branches and candidates must not be refreshed, enriched, reclassified, published, deleted or otherwise modified by this local workflow. An existing Overture identity is always skipped. Before inserting, check for possible matches without an Overture identity using name, address, location and other available evidence; uncertain matches go to exception review, not automatic insertion. Recheck identity and matching against the latest hosted data at transfer time to avoid duplicates created since the laptop's last snapshot. Reprocessing a transfer must be idempotent and never update an existing listing.
 
 Transfer approved new records and their source evidence selectively into the hosted database. Never replace the hosted database with a laptop copy: it can contain provider registrations, claims, account changes and administrative decisions. The transfer process must preserve those records and apply normal category, identity, publication and provenance safeguards. Report new, skipped and exception counts and retain an audit trail. No new listing should be considered verified merely because it has a website.
 
-The general release scan now skips previously imported Overture IDs, filters explicit out-of-scope classes and sends ambiguous categories to review. A guarded local admin action is available only when `NEW_LISTING_WORKFLOW_ENABLED=true`, the feed and enrichment are enabled and related imports are disabled. In this mode automatic publication selects unchecked candidates belonging to completed new-listing runs, including candidates whose only hold is an unavailable website; every selected record still goes through the independent publication checks. Configure the same settings for the API, scheduler and workers; the flag does not establish a secure connection from a hosted portal to a laptop. The new database is `waylanta_fresh_20261207` in the existing local Postgres instance; the existing application remains connected to its original database.
+The general release scan now skips previously imported Overture IDs, filters explicit out-of-scope classes and sends ambiguous categories to review. A guarded local admin action is available only when `NEW_LISTING_WORKFLOW_ENABLED=true`, the feed and enrichment are enabled and related imports are disabled. In this mode automatic publication selects unchecked candidates belonging to completed new-listing runs, including candidates whose only hold is an unavailable website; every selected record still goes through the independent publication checks. Configure the same settings for the API, scheduler and workers; the flag does not establish a secure connection from a hosted portal to a laptop. Verify the active local database and migration before starting a job.
 
 The authenticated `/api/v1/overture/handoff/preview` endpoint now offers read-only destination screening. The local `python -m app.handoff_preview_client --run-id <id>` command sends minimal identifying fields for a completed local run to an HTTPS destination using `WAYLANTA_DESTINATION_URL` and `WAYLANTA_REVIEWER_TOKEN` environment variables. It does not follow redirects and does not write or publish records. Its results are a point-in-time preview, not a reservation or approval; they cannot replace a recheck at the final write boundary.
 
