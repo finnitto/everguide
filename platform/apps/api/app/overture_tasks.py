@@ -636,7 +636,11 @@ def _existing_provider_match(db, row, candidate=None, *, verified_website=False,
             if parent_provider is not None:
                 return True, None
             parent_provider = provider
-        if same_name and not same_domain:
+        own_laptop_draft_without_site = (
+            candidate is not None and candidate.provider_id == provider.id and not pdomain
+            and bool((candidate.first_party_evidence or {}).get("laptop_publication"))
+        )
+        if same_name and not same_domain and not own_laptop_draft_without_site:
             # Exact name with an unrelated official domain is an identity
             # collision that needs review before linking.
             return True, None

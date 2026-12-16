@@ -364,3 +364,11 @@ def test_laptop_publication_evidence_can_transfer_a_website_free_funeral_directo
     assert branch.status == "draft" and branch.website is None
     assert candidate.first_party_evidence["laptop_publication"]["run_id"] == 3
     assert "enrichment_approval" not in candidate.first_party_evidence
+    from app.overture_tasks import _existing_provider_match, _normalised_assessment_row
+
+    row = _normalised_assessment_row(candidate.raw_data)
+    assert _existing_provider_match(db, row, candidate=candidate) == (False, None)
+    other = Provider(trading_name=branch.branch_name, provider_type="funeral_director", status="published")
+    db.add(other)
+    db.commit()
+    assert _existing_provider_match(db, row, candidate=candidate) == (True, None)
