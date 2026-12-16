@@ -45,6 +45,7 @@ class Settings(BaseSettings):
     website_max_redirects: int = Field(default=3, ge=0, le=5)
     # JSON object mapping reviewer IDs to SHA-256 hashes of bearer tokens.
     identity_review_credentials: str = "{}"
+    identity_review_credentials_b64: str = ""
     model_config = SettingsConfigDict(case_sensitive=False, extra="ignore")
 
     @field_validator("database_url", mode="before")

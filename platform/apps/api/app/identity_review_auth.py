@@ -3,6 +3,7 @@
 Credentials are configured as reviewer IDs mapped to SHA-256 token hashes.
 The API never accepts reviewer identity from a request body.
 """
+import base64
 import hashlib
 import hmac
 import json
@@ -31,7 +32,11 @@ def require_identity_reviewer(
         raise unauthorized
 
     try:
-        configured = json.loads(settings.identity_review_credentials or "{}")
+        encoded = settings.identity_review_credentials_b64.strip()
+        configured = json.loads(
+            base64.b64decode(encoded, validate=True)
+            if encoded else settings.identity_review_credentials or "{}"
+        )
     except (TypeError, ValueError):
         logger.info("Reviewer authentication rejected: malformed credential configuration")
         raise unauthorized
