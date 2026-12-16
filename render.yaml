@@ -24,7 +24,7 @@ services:
     dockerContext: ./platform/apps/api
     dockerfilePath: ./platform/apps/api/Dockerfile
     preDeployCommand: alembic upgrade head
-    dockerCommand: /bin/sh -c 'exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-10000}'
+    dockerCommand: uvicorn app.main:app --host 0.0.0.0 --port 10000
     healthCheckPath: /health/ready
     envVars:
       - key: DATABASE_URL
