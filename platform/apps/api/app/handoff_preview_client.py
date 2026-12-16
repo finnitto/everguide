@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from uuid import UUID
 from urllib.parse import urlsplit, urlunsplit
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -143,8 +144,33 @@ def load_council_venues(limit: int | None) -> list[dict]:
     return records
 
 
-def export_jsonl(directory: Path, run_id: int | None, limit: int | None = None) -> dict:
-    if run_id is None:
+def transfer_run_history(destination: str, token: str, runs: list[dict]) -> dict:
+    endpoint = destination_endpoint(destination).replace("/handoff/preview", "/handoff/run-history")
+    request = Request(endpoint, data=json.dumps(runs).encode("utf-8"), method="POST",
+                      headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+    with build_opener(_RejectRedirects()).open(request, timeout=30) as response:
+        body = response.read(4097)
+    if len(body) > 4096:
+        raise ValueError("Run history response exceeds the size limit")
+    counts = json.loads(body)
+    if (not isinstance(counts, dict) or set(counts) != {"imported", "already_present"}
+            or any(type(value) is not int or value < 0 for value in counts.values())
+            or sum(counts.values()) != len(runs)):
+        raise ValueError("Invalid run history response")
+    return counts
+
+
+def export_jsonl(directory: Path, run_id: int | None, limit: int | None = None, *,
+                 history_run_ids=(), source_id=None, history_only=False) -> dict:
+    if bool(history_run_ids) != bool(source_id) or len(history_run_ids) > 100 or (history_only and not history_run_ids):
+        raise ValueError("Select up to 100 history runs and provide a stable source UUID")
+    history = []
+    if history_run_ids:
+        from app.handoff_run_history import load_laptop_runs
+        history = load_laptop_runs(source_id, history_run_ids)
+    if history_only:
+        records, holds, release = [], [], None
+    elif run_id is None:
         records, holds, release = load_council_venues(limit), [], None
     else:
         records, holds, release = load_run(run_id, include_prices=True, limit=limit)
@@ -162,6 +188,10 @@ def export_jsonl(directory: Path, run_id: int | None, limit: int | None = None) 
         "record_count": len(records), "listings_sha256": digest.hexdigest(),
         "preparation_holds": holds,
     }
+    if history:
+        body = "".join(row.model_dump_json() + "\n" for row in history).encode("utf-8")
+        (directory / "run-history.jsonl").write_bytes(body)
+        manifest["run_history"] = {"count": len(history), "sha256": hashlib.sha256(body).hexdigest()}
     (directory / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return manifest
 
@@ -178,6 +208,20 @@ def upload_jsonl(directory: Path, report: Path, destination: str, token: str) ->
     source = manifest.get("source_kind", "overture")
     if source not in {"overture", "council_venue"}:
         raise ValueError("Unsupported handoff source")
+    history = []
+    if "run_history" in manifest:
+        from app.handoff_run_history import LaptopRun
+        meta = manifest["run_history"]
+        with (directory / "run-history.jsonl").open("rb") as stream:
+            body = stream.read(256_001)
+        if (not isinstance(meta, dict) or len(body) > 256_000
+                or hashlib.sha256(body).hexdigest() != meta.get("sha256")):
+            raise ValueError("Run history does not match the manifest checksum")
+        history = [LaptopRun.model_validate_json(line) for line in body.splitlines()]
+        if not 1 <= len(history) <= 100 or len(history) != meta.get("count"):
+            raise ValueError("Run history does not match the manifest count")
+        if len({(row.source_id, row.run_id) for row in history}) != len(history):
+            raise ValueError("Repeated run history identity")
     counts = Counter()
     with (directory / "listings.jsonl").open("rb") as listings:
         digest = hashlib.sha256()
@@ -206,7 +250,13 @@ def upload_jsonl(directory: Path, report: Path, destination: str, token: str) ->
                 output.write(json.dumps(result, ensure_ascii=False) + "\n")
                 output.flush()
                 counts[result["status"]] += 1
-    return {"status": "draft_transfer", "counts": dict(counts), "report": str(report)}
+            if history:
+                run_counts = transfer_run_history(destination, token, [row.model_dump(mode="json") for row in history])
+                output.write(json.dumps({"run_history": run_counts}) + "\n")
+    result = {"status": "draft_transfer", "counts": dict(counts), "report": str(report)}
+    if history:
+        result["run_history"] = run_counts
+    return result
 
 
 def submit_draft(destination: str, token: str, prepared: dict) -> dict:
@@ -228,17 +278,22 @@ def main():
     source.add_argument("--batch", help="JSON file containing a list of up to 100 prepared records")
     source.add_argument("--run-id", type=int, help="Completed local new-listing run")
     source.add_argument("--council-venues", action="store_true", help="Export the latest accepted council source per published local venue")
+    source.add_argument("--run-history-only", action="store_true", help="Export historical runs without listing drafts")
     source.add_argument("--upload-jsonl", type=Path, help="Upload a JSONL export directory as drafts")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--transfer", action="store_true", help="Insert eligible drafts directly from a local run")
     mode.add_argument("--export-jsonl", type=Path, help="Export a local run into a new directory")
     parser.add_argument("--limit", type=int, help="Maximum number of records to export")
     parser.add_argument("--report", type=Path, help="New JSONL report file for this upload attempt")
+    parser.add_argument("--history-run-id", type=int, action="append", default=[], help="Completed laptop run ID to include; repeat for several runs")
+    parser.add_argument("--history-source-id", type=UUID, help="Stable UUID identifying the laptop database")
     args = parser.parse_args()
+    if (args.history_run_id or args.history_source_id or args.run_history_only) and not args.export_jsonl:
+        parser.error("Run history options require --export-jsonl")
     if args.transfer and args.run_id is None:
         parser.error("Direct transfer requires --run-id")
-    if args.export_jsonl and args.run_id is None and not args.council_venues:
-        parser.error("Export requires --run-id or --council-venues")
+    if args.export_jsonl and args.run_id is None and not args.council_venues and not args.run_history_only:
+        parser.error("Export requires --run-id, --council-venues or --run-history-only")
     if args.council_venues and not args.export_jsonl:
         parser.error("--council-venues requires --export-jsonl")
     if args.limit is not None and (not args.export_jsonl or args.limit < 1):
@@ -246,7 +301,9 @@ def main():
     if bool(args.report) != bool(args.upload_jsonl):
         parser.error("--upload-jsonl and --report must be used together")
     if args.export_jsonl:
-        print(json.dumps(export_jsonl(args.export_jsonl, args.run_id, args.limit), indent=2))
+        print(json.dumps(export_jsonl(args.export_jsonl, args.run_id, args.limit,
+                                     history_run_ids=args.history_run_id, source_id=args.history_source_id,
+                                     history_only=args.run_history_only), indent=2))
         return
     destination = os.environ.get("WAYLANTA_DESTINATION_URL", "")
     token = os.environ.get("WAYLANTA_REVIEWER_TOKEN", "")

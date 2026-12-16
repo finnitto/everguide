@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from io import StringIO
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, StringConstraints
 from typing import Annotated
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import Response
 from sqlalchemy import func, distinct, text, or_, and_, exists, not_, String, cast
 from sqlalchemy.orm import Session, aliased
@@ -37,6 +37,8 @@ from app.identity_review_auth import require_identity_reviewer
 from app.service_categories import pilot_category_name_supported, OVERTURE_RELATED_TAXONOMIES
 from app.council_venues import COUNCIL_VENUE_SOURCE, VENUE_TYPES
 from app.new_listing_handoff import PreparedCouncilVenue, PreparedListing, insert_council_draft, insert_prepared_draft
+
+from app.handoff_run_history import LaptopRun, RUN_HISTORY_ACTION, import_laptop_runs
 
 router = APIRouter(prefix="/api/v1/overture", tags=["Overture discovery and approval"], dependencies=[Depends(require_identity_reviewer)])
 OVERTURE_ENRICHMENT_BATCH_SIZE = 20
@@ -145,6 +147,20 @@ def receive_new_listing_draft(payload: PreparedListing | PreparedCouncilVenue,
     except Exception:
         db.rollback()
         raise
+
+
+@router.post("/handoff/run-history")
+def receive_laptop_run_history(
+    runs: Annotated[list[LaptopRun], Body(min_length=1, max_length=100)],
+    reviewer: str = Depends(require_identity_reviewer), db: Session = Depends(get_db),
+):
+    try:
+        counts = import_laptop_runs(db, runs, reviewer)
+        db.commit()
+        return counts
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(409, str(exc)) from exc
 
 
 def _council_venue_counts(db):
@@ -866,7 +882,15 @@ def list_overture_imports(limit: int = 20, db: Session = Depends(get_db), includ
         "created_at": summary.last_recorded, "first_recorded_at": summary.first_recorded,
         "records_received": summary.event_count, "records_processed": summary.event_count,
     }) for summary in summaries)
-    timeline.sort(key=lambda item: item[0], reverse=True)
+    laptop_finished = AuditEvent.detail["completed_at"].as_string()
+    laptop_history = (db.query(AuditEvent.id, AuditEvent.detail).filter_by(action=RUN_HISTORY_ACTION)
+                      .order_by(laptop_finished.desc(), AuditEvent.id.desc()).limit(limit))
+    for audit_id, detail in laptop_history:
+        run = LaptopRun.model_validate(detail)
+        timeline.append((run.completed_at, run.history_item(audit_id)))
+    # SQLite test and local databases can return naive UTC timestamps.
+    timeline.sort(key=lambda item: item[0].replace(tzinfo=timezone.utc) if item[0].tzinfo is None else item[0],
+                  reverse=True)
     return {"items": [_run_dict(row, db) for row in running] + [row for _, row in timeline[:limit]]}
 
 

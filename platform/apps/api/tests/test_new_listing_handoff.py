@@ -280,3 +280,31 @@ def test_council_handoff_replay_retains_evidence_on_one_draft(db):
     assert len(events) == 1
     assert events[0]["records_processed"] == 2
     assert events[0]["first_recorded_at"] < events[0]["created_at"]
+
+
+def test_laptop_history_replay_preserves_completed_run_and_creates_no_jobs(db, monkeypatch, tmp_path):
+    from app import handoff_preview_client as client
+    from app.handoff_run_history import LaptopRun
+    from app.routers import overture
+
+    laptop_run = LaptopRun(
+        source_id="251c54e1-65bd-48d3-a50d-a57ff4334900", run_id=3,
+        ingestion_method="automatic_publication", started_at="2026-12-15T17:50:00Z",
+        completed_at="2026-12-15T18:17:00Z", checked=6203, total=6203, published=4113, held=2090,
+    )
+    monkeypatch.setattr("app.handoff_run_history.load_laptop_runs", lambda *_: [laptop_run])
+    export = tmp_path / "history"
+    client.export_jsonl(export, None, history_run_ids=[3], source_id=laptop_run.source_id, history_only=True)
+    monkeypatch.setattr(client, "transfer_run_history", lambda _, __, runs:
+                        overture.receive_laptop_run_history([LaptopRun.model_validate(row) for row in runs], "reviewer", db))
+    first = client.upload_jsonl(export, tmp_path / "first.jsonl", "https://example.test", "token")
+    second = client.upload_jsonl(export, tmp_path / "second.jsonl", "https://example.test", "token")
+    assert first["counts"] == second["counts"] == {}
+    assert first["run_history"] == {"imported": 1, "already_present": 0}
+    assert second["run_history"] == {"imported": 0, "already_present": 1}
+    row, = overture.list_overture_imports(db=db, include_activity=True)["items"]
+    assert row["laptop_run_id"] == 3 and row["started_at"] == laptop_run.started_at
+    assert row["completed_at"] == laptop_run.completed_at and row["records_processed"] == 6203
+    assert (row["outcomes"]["published"], row["outcomes"]["held"]) == (4113, 2090)
+    assert overture.list_overture_imports(db=db)["items"] == []
+    assert db.query(Branch).count() == 0
