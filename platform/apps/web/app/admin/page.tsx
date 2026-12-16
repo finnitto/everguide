@@ -218,7 +218,7 @@ function DirectoryWorkspace() {
     const titles: Record<string,string> = {listing_handoff:"Listing draft transferred", council_handoff:"Council venue draft transferred", council_publication_event:"Council venue published"};
     return <article className="activity-row" key={`audit-${run.id}`}>
      <span className="activity-icon"><Icon name="check"/></span>
-     <div className="activity-details"><strong>{titles[run.activity_type] || "Directory update"} <span>· Audit #{run.id}</span></strong>
+     <div className="activity-details"><strong>{titles[run.activity_type] || "Directory update"} <span>Â· Audit #{run.id}</span></strong>
       <ActivityTimestamp run={run}/>{run.activity_name && <small>{run.activity_name}</small>}
      </div>
      <span className="modern-status">Completed</span>
