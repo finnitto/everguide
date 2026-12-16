@@ -503,21 +503,13 @@
 .admin-workspace .location-filter details[open] summary::after { transform: translateY(2px) rotate(225deg); }
 .admin-workspace .location-filter-done { justify-self: end; min-width: 65px; }
 .admin-workspace #candidate-queue h2 { scroll-margin-top: 1rem; }
-.admin-workspace .directory-job-list { margin-top: 16px; }
-.admin-workspace .directory-job-list > div {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 16px 0;
-  border-top: 1px solid #dce8e0;
+.admin-workspace .activity-details h3 { margin: 0; color: #2e5042; font-size: 14px; font-weight: 600; }
+@media (max-width: 550px) {
+  .admin-workspace .directory-jobs .activity-row { flex-wrap: wrap; }
+  .admin-workspace .directory-jobs .activity-details { flex-basis: calc(100% - 55px); }
+  .admin-workspace .directory-jobs .activity-row button { margin-left: 49px; }
 }
-.admin-workspace .directory-job-list h3 { margin: 0; color: #314d41; font: 550 14px/1.5 var(--admin-type); }
-.admin-workspace .directory-job-list p { margin: 4px 0 0; color: #365a49; font: 400 13px/1.5 var(--admin-type); }
-
 .admin-workspace .directory-jobs .modern-btn.soft { min-height: 34px; padding: 6px 10px; font-size: 12px; }
-.admin-workspace .directory-jobs .modern-btn svg { width: 14px; height: 14px; }
 .admin-workspace .history-more { display: flex; justify-content: center; padding-top: 16px; }
 .admin-workspace .listing-source-nav { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
 .admin-workspace .listing-source-nav a[aria-current="page"] { background: #e5f0e9; border-color: #a9c8b8; }

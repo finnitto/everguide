@@ -1,6 +1,6 @@
 # Waylanta product requirements
 
-**Working-tree review: 11 December 2026.** This is the agreed product direction and a working implementation assessment, not production acceptance. See [technical requirements and milestones](TECHNICAL-REQUIREMENTS.md) for what is implemented and what remains.
+**Reviewed 16 December 2026.** This is the agreed product direction and a working implementation assessment, not production acceptance. See [technical requirements and milestones](TECHNICAL-REQUIREMENTS.md) for what is implemented and what remains.
 
 ## Purpose
 
@@ -21,7 +21,7 @@ Help bereaved families find clear, compassionate and independent UK guidance, ma
 
 ## Discovery, evidence and publication
 
-- Overture is the sole automated import source for funeral directors, direct cremation providers, repatriation specialists, cemeteries, crematoria and natural burial grounds. Preserve GERS, release and contributor/source lineage. Verify that the category and location are appropriate; incorrect source classifications are exceptions, not proof of ineligibility.
+- Overture supplies automated imports for funeral directors, direct cremation providers, repatriation specialists, cemeteries, crematoria and natural burial grounds. Verified local-authority sources also support independent publication of cemeteries, crematoria and natural burial grounds. Preserve GERS, release and contributor/source lineage. Verify that the category and location are appropriate; incorrect source classifications are exceptions, not proof of ineligibility.
 - Automatically approve eligible candidates for enrichment and publication when the relevant evidence and safeguards are satisfied. Website availability, enrichment approval, price results and public publication are distinct states. Missing website access alone must not be presented as proof a place does not exist.
 - Use first-party operator and council evidence to corroborate identity and propose corrections. Corrected fields must retain original Overture data, the source and review trail. Conflicting, stale or insufficient evidence stays in review. **This end-to-end correction path remains to be completed.**
 - Consolidate confirmed duplicates without losing source IDs. Distinguish a different branch from a duplicate or a different brand sharing a domain. Existing reviewer-confirmed linking is not comprehensive automatic consolidation.
