@@ -56,7 +56,9 @@ def transfer_draft(base_url: str, token: str, prepared: dict, *, opener=None) ->
     if len(body) > 1_000_000:
         raise ValueError("Destination response exceeds the size limit")
     result = json.loads(body)
-    if not isinstance(result, dict) or result.get("status") not in {"inserted_draft", "skip_existing_overture_id", "review"}:
+    if not isinstance(result, dict) or result.get("status") not in {
+        "inserted_draft", "skip_existing_overture_id", "skip_existing_council_venue", "review",
+    }:
         raise ValueError("Invalid destination response")
     return result
 
@@ -65,7 +67,8 @@ def load_run(run_id: int, *, include_prices: bool, limit: int | None = None):
     preparation_holds = []
     from app.database import SessionLocal
     from app.models import OvertureCandidate, OvertureImportRun, PricingEvidence
-    from app.new_listing_handoff import PriceTransfer
+    from app.new_listing_handoff import ApprovedCorrectionsTransfer, PriceTransfer
+    from app.overture_corrections import effective_overture_record
     from pydantic import ValidationError
     with SessionLocal() as db:
         run = db.get(OvertureImportRun, run_id)
@@ -79,13 +82,15 @@ def load_run(run_id: int, *, include_prices: bool, limit: int | None = None):
         for candidate in candidates:
             if limit is not None and len(records) >= limit:
                 break
-            if candidate.approved_corrections:
+            corrections = candidate.approved_corrections or {}
+            if corrections and (not corrections.get("fields") or corrections.get("automatic_location")):
                 preparation_holds.append({"gers_id": candidate.gers_id, "status": "review",
-                                          "reasons": ["reviewer_corrections_require_destination_review"]})
+                                          "reasons": ["automatic_location_corrections_require_destination_review"]})
                 continue
             raw = candidate.raw_data or {}
-            record = {**raw, "gers_id": candidate.gers_id, "name": candidate.candidate_name,
-                      "postcode": candidate.postcode}
+            record = {**raw, "gers_id": candidate.gers_id}
+            record.setdefault("name", candidate.candidate_name)
+            record.setdefault("postcode", candidate.postcode)
             if include_prices:
                 price_rows = []
                 if candidate.provider_id and candidate.branch_id:
@@ -94,22 +99,55 @@ def load_run(run_id: int, *, include_prices: bool, limit: int | None = None):
                         .filter(PricingEvidence.review_status.in_(["pending", "approved"])).all())
                 fields = PriceTransfer.model_fields
                 try:
+                    approved = (ApprovedCorrectionsTransfer(revision=corrections.get("revision"),
+                                fields=corrections["fields"]).model_dump(mode="json") if corrections else None)
                     prices = [PriceTransfer(**{key: getattr(row, key) for key in fields}).model_dump(mode="json")
                               for row in price_rows]
                 except ValidationError:
                     preparation_holds.append({"gers_id": candidate.gers_id, "status": "review",
-                                              "reasons": ["invalid_local_price_evidence"]})
+                                              "reasons": ["invalid_local_transfer_evidence"]})
                     continue
                 records.append({"record": record, "source_release": candidate.source_release,
-                                "first_party_evidence": candidate.first_party_evidence or {}, "prices": prices})
+                                "first_party_evidence": candidate.first_party_evidence or {}, "prices": prices,
+                                **({"approved_corrections": approved} if approved else {})})
             else:
+                record.update(effective_overture_record(candidate))
                 records.append({key: record.get(key) for key in
                     ("gers_id", "name", "postcode", "basic_category", "taxonomy_primary", "latitude", "longitude")})
     return records, preparation_holds, run.source_release
 
 
-def export_jsonl(directory: Path, run_id: int, limit: int | None = None) -> dict:
-    records, holds, release = load_run(run_id, include_prices=True, limit=limit)
+def load_council_venues(limit: int | None) -> list[dict]:
+    from app.council_venues import COUNCIL_VENUE_SOURCE
+    from app.database import SessionLocal
+    from app.models import Branch, Provider, SourceObservation
+
+    records = []
+    seen = set()
+    with SessionLocal() as db:
+        observations = (db.query(SourceObservation).join(Branch, Branch.id == SourceObservation.branch_id)
+                        .join(Provider, Provider.id == Branch.provider_id)
+                        .filter(SourceObservation.source_type == COUNCIL_VENUE_SOURCE,
+                                SourceObservation.review_status == "accepted",
+                                Branch.status == "published", Provider.status == "published")
+                        .order_by(SourceObservation.id.desc()).yield_per(100))
+        for observation in observations:
+            if observation.branch_id in seen:
+                continue
+            venue = (observation.observed_data or {}).get("venue")
+            if isinstance(venue, dict):
+                records.append({"kind": "council_venue", "venue": venue})
+                seen.add(observation.branch_id)
+                if limit is not None and len(records) >= limit:
+                    break
+    return records
+
+
+def export_jsonl(directory: Path, run_id: int | None, limit: int | None = None) -> dict:
+    if run_id is None:
+        records, holds, release = load_council_venues(limit), [], None
+    else:
+        records, holds, release = load_run(run_id, include_prices=True, limit=limit)
     directory.mkdir()
     digest = hashlib.sha256()
     with (directory / "listings.jsonl").open("xb") as output:
@@ -119,6 +157,7 @@ def export_jsonl(directory: Path, run_id: int, limit: int | None = None) -> dict
             digest.update(line)
     manifest = {
         "schema_version": 1, "run_id": run_id, "source_release": release,
+        "source_kind": "council_venue" if run_id is None else "overture",
         "exported_at": datetime.now(timezone.utc).isoformat(),
         "record_count": len(records), "listings_sha256": digest.hexdigest(),
         "preparation_holds": holds,
@@ -128,7 +167,7 @@ def export_jsonl(directory: Path, run_id: int, limit: int | None = None) -> dict
 
 
 def upload_jsonl(directory: Path, report: Path, destination: str, token: str) -> dict:
-    from app.new_listing_handoff import PreparedListing
+    from app.new_listing_handoff import PreparedCouncilVenue, PreparedListing, council_handoff_identity
 
     destination_endpoint(destination)
     if not token.strip():
@@ -136,18 +175,26 @@ def upload_jsonl(directory: Path, report: Path, destination: str, token: str) ->
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
     if not isinstance(manifest, dict) or manifest.get("schema_version") != 1:
         raise ValueError("Unsupported handoff manifest")
+    source = manifest.get("source_kind", "overture")
+    if source not in {"overture", "council_venue"}:
+        raise ValueError("Unsupported handoff source")
     counts = Counter()
     with (directory / "listings.jsonl").open("rb") as listings:
         digest = hashlib.sha256()
         seen = set()
         for line in listings:
             digest.update(line)
-            prepared = PreparedListing.model_validate_json(line)
-            gers_id = prepared.record.get("gers_id")
-            if (not isinstance(gers_id, str) or not gers_id or gers_id in seen
-                    or prepared.source_release != manifest.get("source_release")):
+            if source == "council_venue":
+                prepared = PreparedCouncilVenue.model_validate_json(line)
+                identity = council_handoff_identity(prepared.venue)
+            else:
+                prepared = PreparedListing.model_validate_json(line)
+                identity = prepared.record.get("gers_id")
+                if prepared.source_release != manifest.get("source_release"):
+                    raise ValueError("Export record release differs from the manifest")
+            if not isinstance(identity, str) or not identity or identity in seen:
                 raise ValueError("Invalid, repeated or inconsistent export identity")
-            seen.add(gers_id)
+            seen.add(identity)
         if (len(seen) != manifest.get("record_count")
                 or digest.hexdigest() != manifest.get("listings_sha256")):
             raise ValueError("Listings do not match the manifest count and checksum")
@@ -169,6 +216,9 @@ def submit_draft(destination: str, token: str, prepared: dict) -> dict:
         if exc.code != 422:
             raise
         result = {"status": "review", "reasons": ["destination_validation_failed"]}
+    if prepared.get("kind") == "council_venue":
+        from app.new_listing_handoff import council_handoff_identity
+        return {"council_venue_id": council_handoff_identity(prepared["venue"]), **result}
     return {"gers_id": prepared["record"]["gers_id"], **result}
 
 
@@ -177,6 +227,7 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--batch", help="JSON file containing a list of up to 100 prepared records")
     source.add_argument("--run-id", type=int, help="Completed local new-listing run")
+    source.add_argument("--council-venues", action="store_true", help="Export the latest accepted council source per published local venue")
     source.add_argument("--upload-jsonl", type=Path, help="Upload a JSONL export directory as drafts")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--transfer", action="store_true", help="Insert eligible drafts directly from a local run")
@@ -184,8 +235,12 @@ def main():
     parser.add_argument("--limit", type=int, help="Maximum number of records to export")
     parser.add_argument("--report", type=Path, help="New JSONL report file for this upload attempt")
     args = parser.parse_args()
-    if (args.transfer or args.export_jsonl) and args.run_id is None:
-        parser.error("Direct transfer and export require --run-id")
+    if args.transfer and args.run_id is None:
+        parser.error("Direct transfer requires --run-id")
+    if args.export_jsonl and args.run_id is None and not args.council_venues:
+        parser.error("Export requires --run-id or --council-venues")
+    if args.council_venues and not args.export_jsonl:
+        parser.error("--council-venues requires --export-jsonl")
     if args.limit is not None and (not args.export_jsonl or args.limit < 1):
         parser.error("--limit requires a positive number and --export-jsonl")
     if bool(args.report) != bool(args.upload_jsonl):

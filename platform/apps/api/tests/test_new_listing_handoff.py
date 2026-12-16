@@ -236,3 +236,36 @@ def test_jsonl_replay_checks_manifest_and_writes_separate_reports(tmp_path, monk
     with pytest.raises(ValueError, match="checksum"):
         client.upload_jsonl(export, rejected, "https://example.test", "token")
     assert not rejected.exists()
+
+
+def test_corrected_handoff_preserves_original_and_rechecks_effective_address(db):
+    payload = prepared(approved_corrections={"revision": 1, "fields": {"address_line_1": {
+        "value": "2 High Street", "original_value": "1 High Street", "source_url": "https://example.test/contact",
+        "reason": "Operator address", "reviewer": "local-test-reviewer", "reviewed_at": "2026-12-15T12:00:00Z",
+    }}})
+    created = insert_prepared_draft(db, payload, reviewer="staging-reviewer")
+    db.commit()
+    candidate = db.get(OvertureCandidate, created["candidate_id"])
+    assert candidate.raw_data["address_line_1"] == "1 High Street"
+    assert candidate.approved_corrections["fields"]["address_line_1"]["reviewer"] == "local-test-reviewer"
+    assert db.get(Branch, candidate.branch_id).address_line_1 == "2 High Street"
+    assert insert_prepared_draft(db, payload, reviewer="staging-reviewer")["status"] == "skip_existing_overture_id"
+
+
+def test_council_handoff_replay_retains_evidence_on_one_draft(db):
+    from app.models import SourceObservation
+    from app.new_listing_handoff import PreparedCouncilVenue, insert_council_draft
+
+    source = {"url": "https://example.gov.uk/cemetery", "excerpt": "Cemetery on High Street", "sha256": "a" * 64}
+    payload = PreparedCouncilVenue(kind="council_venue", venue={
+        "name": "Example Cemetery", "authority": "example.gov.uk", "address_line_1": "High Street",
+        "town_city": "Rayleigh", "postcode": "SS6 7AA", "latitude": 51.5, "longitude": 0.6,
+        "point_source": "council_map_link", "services": {"cemetery": True},
+        "location_source": source, "service_sources": {"cemetery": source},
+    })
+    created = insert_council_draft(db, payload, reviewer="staging-reviewer")
+    db.commit()
+    replay = insert_council_draft(db, payload, reviewer="staging-reviewer")
+    assert replay == {"status": "skip_existing_council_venue", "branch_id": created["branch_id"]}
+    assert db.query(Branch).one().status == "draft"
+    assert db.query(SourceObservation).one().observed_data["venue"] == payload.venue

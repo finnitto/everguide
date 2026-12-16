@@ -3,16 +3,20 @@ from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from decimal import Decimal
 import math
+from types import SimpleNamespace
+from typing import Literal
 from urllib.parse import urlsplit
 
 from sqlalchemy import func, text
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 
 from app.candidate_quality import (
     OVERTURE_CORE_SERVICE_CLASSES, OVERTURE_IMPORT_SERVICE_TYPES, classify_service, is_valid_uk_postcode,
     normalise_identity_name, normalise_postcode,
 )
 from app.models import AuditEvent, Branch, OvertureCandidate, PricingEvidence, Provider, ProviderAccessRequest, SourceObservation
+from app.overture_corrections import effective_overture_record, location_fingerprint
+from app.council_venues import COUNCIL_VENUE_SOURCE, VENUE_TYPES, venue_name_key
 
 
 class PriceTransfer(BaseModel):
@@ -41,12 +45,111 @@ class PriceTransfer(BaseModel):
     expires_at: datetime | None = None
 
 
+class ApprovedFieldTransfer(BaseModel):
+    value: str | float
+    original_value: str | float | None
+    source_url: HttpUrl
+    reason: str = Field(min_length=1)
+    reviewer: str = Field(min_length=1)
+    reviewed_at: datetime
+    source_release: str | None = None
+    source_observation_id: int | None = None
+
+
+class ApprovedCorrectionsTransfer(BaseModel):
+    revision: int = Field(ge=1)
+    fields: dict[Literal["name", "address_line_1", "town_city", "postcode", "latitude", "longitude"], ApprovedFieldTransfer] = Field(min_length=1)
+
+
 class PreparedListing(BaseModel):
     model_config = ConfigDict(extra="forbid")
     record: dict
     source_release: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}\.\d+$")
     first_party_evidence: dict
     prices: list[PriceTransfer] = Field(default_factory=list, max_length=500)
+    approved_corrections: ApprovedCorrectionsTransfer | None = None
+
+
+class CouncilSourceTransfer(BaseModel):
+    url: HttpUrl
+    excerpt: str = Field(min_length=1, max_length=10000)
+    sha256: str = Field(pattern=r"^[0-9a-fA-F]{64}$")
+
+
+class PreparedCouncilVenue(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["council_venue"]
+    venue: dict
+
+
+def council_handoff_identity(venue: dict) -> str:
+    return location_fingerprint([
+        str(venue.get("authority") or "").casefold(), venue_name_key(str(venue.get("name") or "")),
+        normalise_identity_name(venue.get("address_line_1")), normalise_identity_name(venue.get("town_city")),
+    ])
+
+
+def insert_council_draft(db, payload: PreparedCouncilVenue, *, reviewer: str) -> dict:
+    from fastapi import HTTPException
+    from app.routers.council_venues import _matching_branch
+
+    venue = payload.venue
+    if any(not isinstance(venue.get(key), str) or not venue[key].strip() or len(venue[key]) > limit
+           for key, limit in (("name", 240), ("address_line_1", 240), ("town_city", 120), ("authority", 253))):
+        raise ValueError("Council venue identity and address are required")
+    if not venue["authority"].casefold().endswith(".gov.uk"):
+        raise ValueError("A verified local-authority domain is required")
+    postcode = venue.get("postcode") or ""
+    latitude, longitude = venue.get("latitude"), venue.get("longitude")
+    if (not isinstance(postcode, str) or (postcode and not is_valid_uk_postcode(postcode))
+            or not isinstance(latitude, (int, float)) or not 49 <= latitude <= 56
+            or not isinstance(longitude, (int, float)) or not -7 <= longitude <= 3):
+        raise ValueError("Invalid council venue location")
+    services = venue.get("services")
+    sources = venue.get("service_sources")
+    if (not isinstance(services, dict) or not services or not isinstance(sources, dict)
+            or set(services) != set(sources) or set(services) - set(VENUE_TYPES)
+            or any(active is not True for active in services.values())):
+        raise ValueError("Verified council service sources are required")
+    location = CouncilSourceTransfer.model_validate(venue.get("location_source"))
+    evidence = [location, *(CouncilSourceTransfer.model_validate(source) for source in sources.values())]
+    if any(source.url.scheme != "https" or source.url.username or source.url.password for source in evidence):
+        raise ValueError("Council evidence requires public HTTPS source URLs")
+
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(196512031)"))
+    _lock_destination_for_insert(db)
+    identity = council_handoff_identity(venue)
+    previous = db.query(SourceObservation).filter(
+        SourceObservation.source_type == COUNCIL_VENUE_SOURCE,
+        SourceObservation.observed_data["handoff_identity"].as_string() == identity,
+    ).first()
+    if previous:
+        return {"status": "skip_existing_council_venue", "branch_id": previous.branch_id}
+    try:
+        branch, _ = _matching_branch(db, {**venue, "postcode": postcode})
+    except HTTPException as exc:
+        if exc.status_code != 409:
+            raise
+        return {"status": "review", "reasons": ["possible_existing_council_venue"]}
+    nearby = preview_destination(db, {**venue, "postcode": postcode})
+    if branch or any(reason.startswith("possible_") for reason in nearby["reasons"]):
+        return {"status": "review", "reasons": ["possible_existing_council_venue"]}
+
+    category = next(category for category in VENUE_TYPES if category in services)
+    website = str(location.url)
+    provider = Provider(trading_name=venue["name"], display_name=venue["name"], provider_type=category, status="draft")
+    branch = Branch(branch_name=venue["name"], address_line_1=venue["address_line_1"], town_city=venue["town_city"],
+                    postcode=postcode, latitude=latitude, longitude=longitude, website=website[:500], status="draft")
+    provider.branches.append(branch)
+    db.add(provider)
+    db.flush()
+    db.add(SourceObservation(provider_id=provider.id, branch_id=branch.id, source_type=COUNCIL_VENUE_SOURCE,
+                            source_name=venue["authority"][:240], source_url=website[:1000], review_status="pending",
+                            observed_data={"handoff_identity": identity, "venue": venue, "services": services}))
+    db.add(AuditEvent(entity_type="branch", entity_id=branch.id, action="council_venue_handoff_imported",
+                      actor=reviewer, detail={"handoff_identity": identity, "publication": "draft"}))
+    return {"status": "inserted_draft", "branch_id": branch.id, "service_class": category}
 
 
 def _lock_destination_for_insert(db):
@@ -127,7 +230,23 @@ def insert_prepared_draft(db, payload: PreparedListing, *, reviewer: str) -> dic
     The destination rechecks duplicates while holding table write locks.
     """
     _lock_destination_for_insert(db)
-    raw = payload.record
+    corrections = None
+    if payload.approved_corrections:
+        fields = payload.approved_corrections.fields
+        if ("latitude" in fields) != ("longitude" in fields):
+            raise ValueError("A corrected point requires both coordinates")
+        for field, entry in fields.items():
+            if (entry.source_url.scheme != "https" or entry.source_url.username or entry.source_url.password
+                    or entry.reviewed_at.utcoffset() is None
+                    or (entry.source_release and entry.source_release != payload.source_release)):
+                raise ValueError("Invalid approved correction provenance")
+            if field in {"latitude", "longitude"}:
+                if not isinstance(entry.value, float) or not math.isfinite(entry.value):
+                    raise ValueError("Invalid corrected coordinate")
+            elif not isinstance(entry.value, str) or not entry.value.strip():
+                raise ValueError("Invalid corrected identity field")
+        corrections = payload.approved_corrections.model_dump(mode="json")
+    raw = effective_overture_record(SimpleNamespace(raw_data=payload.record, approved_corrections=corrections))
     decision = preview_destination(db, raw)
     if decision["status"] != "ready_for_further_checks":
         return decision
@@ -175,14 +294,15 @@ def insert_prepared_draft(db, payload: PreparedListing, *, reviewer: str) -> dic
         source_type="overture_places", source_name="Overture Places",
         source_url="https://docs.overturemaps.org/guides/places/",
         observed_data={"gers_id": raw["gers_id"], "source_release": payload.source_release,
-                       "sources": raw.get("sources_json") or [], "record": raw}, review_status="pending")
+                       "sources": raw.get("sources_json") or [], "record": payload.record,
+                       **({"transferred_corrections": corrections} if corrections else {})}, review_status="pending")
     db.add(observation); db.flush()
     evidence["enrichment_approval"] = {**approval, "provider_id": provider.id, "branch_id": branch.id}
     # Local run IDs and terminal counters have no meaning in the destination.
     evidence.pop("pricing_enrichment", None)
     candidate = OvertureCandidate(gers_id=str(raw["gers_id"])[:80], source_release=payload.source_release,
         candidate_name=name, postcode=branch.postcode, status="enrichment_approved", outcome="enrichment_approved",
-        raw_data=raw, first_party_evidence=evidence,
+        raw_data=payload.record, approved_corrections=corrections, first_party_evidence=evidence,
         assessment={"outcome": "enrichment_approved", "service_class": service_class,
                     "publication_gate": {"reason": "awaiting_publication_check"}},
         source_observation_id=observation.id, provider_id=provider.id, branch_id=branch.id,
@@ -195,7 +315,8 @@ def insert_prepared_draft(db, payload: PreparedListing, *, reviewer: str) -> dic
     db.add(AuditEvent(entity_type="overture_candidate", entity_id=candidate.id,
         action="new_listing_handoff_imported", actor=reviewer,
         detail={"gers_id": candidate.gers_id, "source_release": payload.source_release,
-                "price_count": len(payload.prices), "publication": "draft"}))
+                "price_count": len(payload.prices), "publication": "draft",
+                **({"correction_revision": corrections["revision"]} if corrections else {})}))
     db.flush()
     return {"status": "inserted_draft", "candidate_id": candidate.id,
             "price_count": len(payload.prices), "service_class": service_class}

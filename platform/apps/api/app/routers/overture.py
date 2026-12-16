@@ -35,7 +35,7 @@ from app.place_identity_discovery import _street_key, discover_council_place
 from app.overture_feed import poll_latest_overture_release
 from app.identity_review_auth import require_identity_reviewer
 from app.service_categories import pilot_category_name_supported, OVERTURE_RELATED_TAXONOMIES
-from app.new_listing_handoff import PreparedListing, insert_prepared_draft
+from app.new_listing_handoff import PreparedCouncilVenue, PreparedListing, insert_council_draft, insert_prepared_draft
 
 router = APIRouter(prefix="/api/v1/overture", tags=["Overture discovery and approval"], dependencies=[Depends(require_identity_reviewer)])
 OVERTURE_ENRICHMENT_BATCH_SIZE = 20
@@ -123,14 +123,16 @@ def preview_new_listing_handoff(payload: NewListingPreviewPayload, db: Session =
 
 
 @router.post("/handoff/drafts")
-def receive_new_listing_draft(payload: PreparedListing, reviewer: str = Depends(require_identity_reviewer), db: Session = Depends(get_db)):
+def receive_new_listing_draft(payload: PreparedListing | PreparedCouncilVenue,
+                              reviewer: str = Depends(require_identity_reviewer), db: Session = Depends(get_db)):
     """Insert only a new draft; recheck the destination inside the transaction."""
     if not settings.new_listing_handoff_enabled:
         raise HTTPException(409, "The new-listing handoff is not enabled on this destination.")
     if settings.overture_auto_publish:
         raise HTTPException(409, "Disable automatic publication before accepting draft transfers.")
     try:
-        result = insert_prepared_draft(db, payload, reviewer=reviewer)
+        insert = insert_council_draft if isinstance(payload, PreparedCouncilVenue) else insert_prepared_draft
+        result = insert(db, payload, reviewer=reviewer)
         if result["status"] == "inserted_draft":
             db.commit()
         else:
