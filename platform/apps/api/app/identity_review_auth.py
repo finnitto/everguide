@@ -6,6 +6,7 @@ The API never accepts reviewer identity from a request body.
 import hashlib
 import hmac
 import json
+import logging
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -13,6 +14,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from app.config import settings
 
 _bearer = HTTPBearer(auto_error=False)
+logger = logging.getLogger("uvicorn.error")
 
 
 def require_identity_reviewer(
@@ -25,13 +27,16 @@ def require_identity_reviewer(
         headers={"WWW-Authenticate": "Bearer"},
     )
     if credentials is None or credentials.scheme.lower() != "bearer":
+        logger.info("Reviewer authentication rejected: no bearer credential")
         raise unauthorized
 
     try:
         configured = json.loads(settings.identity_review_credentials or "{}")
     except (TypeError, ValueError):
+        logger.info("Reviewer authentication rejected: malformed credential configuration")
         raise unauthorized
     if not isinstance(configured, dict) or not configured:
+        logger.info("Reviewer authentication rejected: no configured reviewers")
         raise unauthorized
 
     supplied_hash = hashlib.sha256(credentials.credentials.encode("utf-8")).hexdigest()
@@ -43,4 +48,6 @@ def require_identity_reviewer(
             and hmac.compare_digest(supplied_hash, expected_hash.strip().lower())
         ):
             return reviewer_id.strip()
+    logger.info("Reviewer authentication rejected: no match (credential length=%d, configured reviewers=%d)",
+                len(credentials.credentials), len(configured))
     raise unauthorized
