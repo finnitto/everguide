@@ -100,6 +100,17 @@ For a verified council release, add `--publish-council` to `--upload-jsonl` whil
 
 For an England-wide Overture draft export, add `--include-laptop-published` to the completed local scan export. This includes both enrichment-approved and laptop auto-published candidates. Preparation holds and destination duplicate checks still apply, and Overture uploads create private drafts. A funeral-director record without a website can use the recorded laptop publication decision when it matches a completed run and publication audit event. The destination rechecks the Overture source licence, identity, address, England scope and duplicate signals. Public listing checks remain a separate step.
 
+For a one-step Overture release, mark the export locally and use the usual upload command:
+
+```shell
+python -m app.handoff_preview_client --run-id 2 --export-jsonl verified-overture --publish-verified-overture
+python -m app.handoff_preview_client --upload-jsonl verified-overture --report overture-release-report.jsonl
+```
+
+The uploader resolves postcode evidence on the laptop before sending anything. Render rechecks the transferred record against current directory identities and the publication rules. A valid laptop publication decision can publish in the same transaction; other records stay private, and exact replays skip existing identities. Global automatic publication and hosted enrichment stay disabled.
+
+Price lines retain amounts, ranges, service and option details, dates and source evidence. Render remaps permissions to its own provider records and retains current approvals only when permissions match. It can derive the same standing first-party permission for an independently verified Overture website. Unmatched source permissions leave price evidence private for review. The upload report includes approved, pending and permission-held price counts.
+
 Completed laptop runs can travel with a listing export by adding `--history-run-id` once per run and `--history-source-id` with a stable UUID for that database. Reuse the same UUID when re-exporting from that database. To transfer history alone, use:
 
 ```shell

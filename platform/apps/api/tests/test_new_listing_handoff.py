@@ -399,3 +399,52 @@ def test_handoff_publication_checks_exact_allowlist_and_is_idempotent(db, monkey
     assert result["status"] == "completed" and result["outcomes"]["published"] == 1
     assert overture.apply_handoff_publication(run["id"], batch, db)["items"] == []
     assert db.get(OvertureCandidate, second_id).outcome == "enrichment_approved"
+
+
+def test_verified_overture_jsonl_publishes_and_retains_matched_price_approvals(db, monkeypatch, tmp_path):
+    from app import handoff_preview_client as client
+    from app.config import settings
+    from app.pricing_enrichment import OVERTURE_VERIFIED_PERMISSION_BASIS
+    from app.routers import overture, providers
+
+    monkeypatch.setattr(settings, "new_listing_handoff_enabled", True)
+    monkeypatch.setattr(settings, "overture_auto_publish", False)
+    data = prepared().model_dump()
+    data["record"]["website"] = "https://example.test"
+    data["record"]["sources_json"][0]["license"] = "CDLA-Permissive-2.0"
+    data["laptop_publication"] = {"run_id": 3, "checked_at": "2026-12-15T18:17:00Z"}
+    price = {"service_category": "unattended_funeral", "service_name": "Unattended funeral",
+             "fee_type": "package", "amount": "1200", "amount_upper": "1500", "includes": ["Transport"],
+             "source_name": "Provider price list", "source_url": "https://example.test/prices",
+             "source_rights_basis": "First party", "source_retrieved_at": "2026-12-15T12:00:00Z",
+             "evidence_sha256": "a" * 64, "evidence_excerpt": "Unattended funeral from £1200",
+             "evidence_payload": {"provenance": {"extraction_method": "deterministic_rules"}},
+             "permission": {"source_url": "https://example.test", "source_domain": "example.test",
+                             "permission_basis": OVERTURE_VERIFIED_PERMISSION_BASIS,
+                             "approved_by": "system:overture_verified_website"},
+             "approval": {"status": "approved", "reviewed_by": "laptop-reviewer",
+                          "reviewed_at": "2026-12-15T16:00:00Z"}}
+    invalid_price = {**price, "service_name": "Different source", "source_url": "https://unmatched.test/prices"}
+    data["prices"] = [price, invalid_price]
+    data = PreparedListing.model_validate(data).model_dump(mode="json")
+    monkeypatch.setattr(client, "load_run", lambda *_, **__: ([data], [], data["source_release"]))
+    monkeypatch.setattr("app.overture_publication.lookup_postcodes", lambda *_, **__: {
+        "SS6 7AA": {"country": "England", "latitude": 51.5, "longitude": 0.6},
+    })
+    monkeypatch.setattr(client, "transfer_draft", lambda _, __, payload, *, publish_overture:
+                        overture.receive_new_listing_draft(PreparedListing.model_validate(payload), "reviewer", db,
+                                                          publish_overture=publish_overture))
+    export = tmp_path / "one-step"
+    client.export_jsonl(export, 2, include_laptop_published=True, publish_verified_overture=True)
+    first = client.upload_jsonl(export, tmp_path / "first.jsonl", "https://example.test", "token")
+    replay = client.upload_jsonl(export, tmp_path / "replay.jsonl", "https://example.test", "token")
+    assert first["counts"] == {"published": 1}
+    assert replay["counts"] == {"skip_existing_overture_id": 1}
+    branch = db.query(Branch).one()
+    assert branch.status == "published"
+    rows = db.query(PricingEvidence).order_by(PricingEvidence.id).all()
+    assert [row.review_status for row in rows] == ["approved", "pending"]
+    assert rows[0].source_permission_id and rows[0].amount_upper == 1500
+    assert rows[0].includes == ["Transport"] and rows[0].reviewed_by == "laptop-reviewer"
+    assert rows[1].source_permission_id is None
+    assert [row["service_name"] for row in providers._public_price_rows(db, branch.provider, branch)] == ["Unattended funeral"]

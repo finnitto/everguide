@@ -37,7 +37,7 @@ from app.overture_feed import poll_latest_overture_release
 from app.identity_review_auth import require_identity_reviewer
 from app.service_categories import pilot_category_name_supported, OVERTURE_RELATED_TAXONOMIES
 from app.council_venues import COUNCIL_VENUE_SOURCE, VENUE_TYPES
-from app.new_listing_handoff import PreparedCouncilVenue, PreparedListing, insert_council_draft, insert_prepared_draft, _lock_destination_for_insert
+from app.new_listing_handoff import PreparedCouncilVenue, PreparedListing, PublicationPostcode, insert_council_draft, insert_prepared_draft, _lock_destination_for_insert
 
 from app.handoff_run_history import LaptopRun, RUN_HISTORY_ACTION, import_laptop_runs
 
@@ -129,7 +129,7 @@ def preview_new_listing_handoff(payload: NewListingPreviewPayload, db: Session =
 @router.post("/handoff/drafts")
 def receive_new_listing_draft(payload: PreparedListing | PreparedCouncilVenue,
                               reviewer: str = Depends(require_identity_reviewer), db: Session = Depends(get_db),
-                              publish_council: bool = False):
+                              publish_council: bool = False, publish_overture: bool = False):
     """Transfer one listing; optionally publish accepted laptop council evidence atomically."""
     if not settings.new_listing_handoff_enabled:
         raise HTTPException(409, "The new-listing handoff is not enabled on this destination.")
@@ -137,6 +137,10 @@ def receive_new_listing_draft(payload: PreparedListing | PreparedCouncilVenue,
         raise HTTPException(409, "Disable automatic publication before accepting draft transfers.")
     if publish_council and not isinstance(payload, PreparedCouncilVenue):
         raise HTTPException(422, "Only verified council venues may publish through the handoff.")
+    if publish_overture and (publish_council or not isinstance(payload, PreparedListing)):
+        raise HTTPException(422, "Overture publication requires an Overture listing.")
+    if publish_overture and db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(196512031)"))
     try:
         insert = insert_council_draft if isinstance(payload, PreparedCouncilVenue) else insert_prepared_draft
         result = insert(db, payload, reviewer=reviewer)
@@ -156,6 +160,26 @@ def receive_new_listing_draft(payload: PreparedListing | PreparedCouncilVenue,
                     raise
                 db.rollback()
                 return {"status": "review", "reasons": [exc.detail]}
+        if publish_overture and result["status"] == "inserted_draft" and payload.laptop_publication:
+            candidate = db.get(OvertureCandidate, result["candidate_id"])
+            postal = payload.publication_postcode
+            postcode = " ".join(str(candidate.postcode or "").upper().split())
+            postcodes = {postcode: postal.model_dump()} if postal and normalise_postcode(postal.postcode) == normalise_postcode(postcode) else {}
+            decision = _publication_decisions(db, [candidate], postcodes, strict=True)[0]
+            provider = db.get(Provider, candidate.provider_id)
+            branch = db.get(Branch, candidate.branch_id)
+            published = publish_eligible_draft(db, candidate, provider, branch, decision["reasons"], enabled=True)
+            status = "published" if published else "held"
+            candidate.assessment = {**candidate.assessment, "outcome": candidate.outcome,
+                "publication_gate": {"status": status, "reasons": decision["reasons"],
+                                     "checked_at": datetime.now(timezone.utc).isoformat(), "attempt_count": 1}}
+            if published:
+                db.add(AuditEvent(entity_type="overture_candidate", entity_id=candidate.id,
+                                  action="overture_handoff_published", actor=reviewer,
+                                  detail={"laptop_run_id": payload.laptop_publication.run_id, "branch_id": branch.id}))
+            db.commit()
+            return {**result, "status": "published" if published else "publication_held",
+                    "reasons": decision["reasons"], "branch_id": branch.id}
         if result["status"] == "inserted_draft":
             db.commit()
         else:
@@ -536,12 +560,6 @@ class PublicationTarget(BaseModel):
 class HandoffPublicationRun(BaseModel):
     operation_id: UUID
     targets: list[PublicationTarget] = Field(min_length=1, max_length=5000)
-
-
-class PublicationPostcode(BaseModel):
-    country: str = Field(min_length=1, max_length=80)
-    latitude: float = Field(ge=-90, le=90, allow_inf_nan=False)
-    longitude: float = Field(ge=-180, le=180, allow_inf_nan=False)
 
 
 class HandoffPublicationBatch(BaseModel):
@@ -1004,6 +1022,7 @@ def list_overture_imports(limit: int = 20, db: Session = Depends(get_db), includ
     timeline = [(stamp, _run_dict(row, db)) for row, stamp in
                 recent.add_columns(run_time).order_by(run_time.desc(), OvertureImportRun.id.desc()).limit(limit)]
     actions = {
+        "overture_handoff_published": "overture_publication_event",
         "new_listing_handoff_imported": "listing_handoff",
         "council_venue_handoff_imported": "council_handoff",
         "council_venue_published": "council_publication_event",

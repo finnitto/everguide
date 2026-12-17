@@ -237,13 +237,17 @@ function DirectoryWorkspace() {
     {visibleRuns.length === 0 ? <div className="modern-empty">{laptopHistory ? "No laptop runs imported yet." : "No activity recorded yet."}</div> :
      <div className="activity-list">{visibleRuns.map(run=>{
    if (run.activity_type) {
-    const titles: Record<string,string> = {listing_handoff:"Listing draft transfers", council_handoff:"Council venue draft transfers", council_publication_event:"Council venue publications"};
+    const titles: Record<string,string> = {listing_handoff:"Listing transfers", overture_publication_event:"Overture handoff publications", council_handoff:"Council venue draft transfers", council_publication_event:"Council venue publications"};
     const count = number(run.records_processed);
     const plural = run.records_processed !== 1;
-    const isPublication = run.activity_type === "council_publication_event";
+    const isPublication = run.activity_type === "council_publication_event" || run.activity_type === "overture_publication_event";
     const outcome = isPublication
-     ? (plural ? "council venues published" : "council venue published")
-     : (plural ? "drafts created" : "draft created");
+     ? (run.activity_type === "council_publication_event"
+       ? (plural ? "council venues published" : "council venue published")
+       : (plural ? "Overture listings published" : "Overture listing published"))
+     : (run.activity_type === "listing_handoff"
+       ? (plural ? "listings transferred" : "listing transferred")
+       : (plural ? "drafts transferred" : "draft transferred"));
     return <article className="activity-row" key={`audit-${run.id}`}>
      <span className="activity-icon"><Icon name="check"/></span>
      <div className="activity-details"><strong>{titles[run.activity_type] || "Directory updates"}</strong>

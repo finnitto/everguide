@@ -1396,6 +1396,12 @@ def _option_group_id(provider_id: int, branch_id: int | None, group_name: str | 
     return hashlib.sha256(scope.encode("utf-8")).hexdigest()
 
 
+OVERTURE_VERIFIED_PERMISSION_BASIS = (
+    "Overture-supplied website URL independently verified as first-party for this funeral-director candidate. "
+    "Automatically permitted by Everguide policy for factual price retrieval and evidence capture. "
+    "HTTPS, robots.txt and explicit same-branch conflicts or source blocks remain enforced; missing page identity fields are not a conflict."
+)
+
 def _overture_source_permission(
     db: Session, provider: Provider, candidate: OvertureCandidate, website_url: str,
 ) -> tuple[SourcePermission | None, bool]:
@@ -1420,11 +1426,7 @@ def _overture_source_permission(
         return permission, False
 
     permission = next(iter(matching), None)
-    basis = (
-        "Overture-supplied website URL independently verified as first-party for this funeral-director candidate. "
-        "Automatically permitted by Everguide policy for factual price retrieval and evidence capture. "
-        "HTTPS, robots.txt and explicit same-branch conflicts or source blocks remain enforced; missing page identity fields are not a conflict."
-    )
+    basis = OVERTURE_VERIFIED_PERMISSION_BASIS
     if permission is None:
         permission = SourcePermission(
             provider_id=provider.id,

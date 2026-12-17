@@ -14,9 +14,34 @@ from app.candidate_quality import (
     OVERTURE_CORE_SERVICE_CLASSES, OVERTURE_IMPORT_SERVICE_TYPES, classify_service, is_valid_uk_postcode,
     normalise_identity_name, normalise_postcode,
 )
-from app.models import AuditEvent, Branch, OvertureCandidate, PricingEvidence, Provider, ProviderAccessRequest, SourceObservation
+from app.models import AuditEvent, Branch, OvertureCandidate, PricingEvidence, Provider, ProviderAccessRequest, SourceObservation, SourcePermission
 from app.overture_corrections import effective_overture_record, location_fingerprint
 from app.council_venues import COUNCIL_VENUE_SOURCE, VENUE_TYPES, venue_name_key
+
+
+class PricePermissionTransfer(BaseModel):
+    source_url: HttpUrl
+    source_domain: str = Field(min_length=1, max_length=255)
+    permission_basis: str = Field(min_length=1, max_length=4000)
+    permission_reference: str | None = Field(default=None, max_length=500)
+    approved_by: str | None = Field(default=None, max_length=120)
+
+
+class PriceApprovalTransfer(BaseModel):
+    status: Literal["approved", "auto_approved"]
+    reviewed_by: str = Field(min_length=1, max_length=120)
+    reviewed_at: AwareDatetime
+    review_notes: str | None = Field(default=None, max_length=10000)
+
+
+class PublicationPostcode(BaseModel):
+    country: str = Field(min_length=1, max_length=80)
+    latitude: float = Field(ge=-90, le=90, allow_inf_nan=False)
+    longitude: float = Field(ge=-180, le=180, allow_inf_nan=False)
+
+
+class HandoffPostcode(PublicationPostcode):
+    postcode: str = Field(min_length=4, max_length=12)
 
 
 class PriceTransfer(BaseModel):
@@ -43,6 +68,8 @@ class PriceTransfer(BaseModel):
     effective_from: datetime | None = None
     effective_to: datetime | None = None
     expires_at: datetime | None = None
+    permission: PricePermissionTransfer | None = None
+    approval: PriceApprovalTransfer | None = None
 
 
 class ApprovedFieldTransfer(BaseModel):
@@ -76,6 +103,7 @@ class PreparedListing(BaseModel):
     prices: list[PriceTransfer] = Field(default_factory=list, max_length=500)
     approved_corrections: ApprovedCorrectionsTransfer | None = None
     laptop_publication: LaptopPublicationTransfer | None = None
+    publication_postcode: HandoffPostcode | None = None
 
 
 class CouncilSourceTransfer(BaseModel):
@@ -231,6 +259,87 @@ def preview_destination(db, raw: dict) -> dict:
             "reasons": reasons, "service_class": category}
 
 
+def _source_domain(value):
+    return (value or "").lower().removeprefix("www.")
+
+
+def _price_source_is_in_domain(source_url, domain):
+    host = _source_domain(urlsplit(str(source_url)).hostname)
+    return bool(domain and (host == domain or host.endswith("." + domain)))
+
+
+def _matching_price_permission(db, provider, candidate, evidence, price):
+    from app.pricing_enrichment import OVERTURE_VERIFIED_PERMISSION_BASIS, _overture_source_permission
+
+    claim = price.permission
+    if not claim:
+        return None
+    domain = _source_domain(claim.source_domain)
+    if (claim.source_url.scheme != "https" or claim.source_url.username or claim.source_url.password
+            or not _price_source_is_in_domain(claim.source_url, domain)
+            or not _price_source_is_in_domain(price.source_url, domain)):
+        return None
+    permissions = db.query(SourcePermission).filter_by(provider_id=provider.id).all()
+    if any(permission.permission_status in {"blocked", "rejected"}
+           and _price_source_is_in_domain(price.source_url, _source_domain(permission.source_domain))
+           for permission in permissions):
+        return None
+    for permission in permissions:
+        if (permission.permission_status == "approved" and _source_domain(permission.source_domain) == domain
+                and HttpUrl(permission.source_url) == claim.source_url and permission.permission_basis == claim.permission_basis
+                and permission.permission_reference == claim.permission_reference):
+            return permission
+    site = evidence.get("website_url")
+    if (claim.approved_by == "system:overture_verified_website"
+            and claim.permission_basis == OVERTURE_VERIFIED_PERMISSION_BASIS
+            and claim.permission_reference is None and site
+            and evidence.get("verification_status") == "reachable" and evidence.get("robots_allowed") is True
+            and _source_domain(urlsplit(site).hostname) == domain
+            and HttpUrl(site) == claim.source_url
+            and not permissions):
+        # Derive the destination permission from the same site and standing
+        # policy, never from a laptop database ID or an imported manual grant.
+        permission, blocked = _overture_source_permission(db, provider, candidate, site)
+        return permission if not blocked else None
+    return None
+
+
+def _insert_transferred_prices(db, provider, branch, candidate, prices, evidence):
+    from app.pricing_enrichment import _option_group_id
+
+    now = datetime.now(timezone.utc)
+    counts = {"price_count": 0, "prices_approved": 0, "prices_pending": 0, "prices_permission_held": 0}
+    for price in prices:
+        permission = _matching_price_permission(db, provider, candidate, evidence, price)
+        current = all(value is None or (value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value) >= now
+                      for value in (price.expires_at, price.effective_to))
+        approval = price.approval if permission and current else None
+        values = price.model_dump(exclude={"approval", "permission"})
+        raw_provenance = values["evidence_payload"].get("provenance")
+        provenance = dict(raw_provenance) if isinstance(raw_provenance, dict) else {}
+        verification = "verified" if approval and approval.status == "approved" else (
+            "automatically_checked" if approval else "unverified")
+        labels = {"verified": "Reviewed against the source", "automatically_checked": "Automatically checked",
+                  "unverified": "Awaiting price review"}
+        provenance.update(overture_candidate_id=candidate.id, source_permission_id=permission.id if permission else None,
+                          verification_status=verification, label=labels[verification])
+        values["evidence_payload"] = {**values["evidence_payload"], "provenance": provenance,
+                                      "handoff_permission_held": permission is None}
+        values["applicability"] = {**values["applicability"], "overture_candidate_id": candidate.id}
+        if price.option_group_name:
+            values["option_group_id"] = _option_group_id(provider.id, branch.id, price.option_group_name)
+        db.add(PricingEvidence(provider_id=provider.id, branch_id=branch.id, **values,
+            source_permission_id=permission.id if permission else None,
+            review_status=approval.status if approval else "pending",
+            reviewed_by=approval.reviewed_by if approval else None, reviewed_at=approval.reviewed_at if approval else None,
+            review_notes=approval.review_notes if approval else None))
+        counts["price_count"] += 1
+        counts["prices_approved" if approval else "prices_pending"] += 1
+        if not permission:
+            counts["prices_permission_held"] += 1
+    return counts
+
+
 def insert_prepared_draft(db, payload: PreparedListing, *, reviewer: str) -> dict:
     """Insert one new draft and evidence; caller commits or rolls back atomically.
 
@@ -335,16 +444,13 @@ def insert_prepared_draft(db, payload: PreparedListing, *, reviewer: str) -> dic
         source_observation_id=observation.id, provider_id=provider.id, branch_id=branch.id,
         last_checked_at=datetime.now(timezone.utc))
     db.add(candidate); db.flush()
-    for price in payload.prices:
-        # Reviews and local source-permission IDs do not travel between databases.
-        db.add(PricingEvidence(provider_id=provider.id, branch_id=branch.id,
-            **price.model_dump(), review_status="pending", source_permission_id=None))
+    price_counts = _insert_transferred_prices(db, provider, branch, candidate, payload.prices, evidence)
     db.add(AuditEvent(entity_type="overture_candidate", entity_id=candidate.id,
         action="new_listing_handoff_imported", actor=reviewer,
         detail={"gers_id": candidate.gers_id, "source_release": payload.source_release,
-                "price_count": len(payload.prices), "publication": "draft",
+                **price_counts, "publication": "draft",
                 **({"laptop_publication": laptop_decision.model_dump(mode="json")} if verified_without_site else {}),
                 **({"correction_revision": corrections["revision"]} if corrections else {})}))
     db.flush()
     return {"status": "inserted_draft", "candidate_id": candidate.id,
-            "price_count": len(payload.prices), "service_class": service_class}
+            **price_counts, "service_class": service_class}

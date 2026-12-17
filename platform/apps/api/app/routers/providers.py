@@ -343,6 +343,8 @@ def _public_price_rows(db: Session, provider: Provider, branch: Branch) -> list[
         if provider.provider_type != "funeral_director" and (row.review_status != "approved" or row.service_category != "additional_product_service"):
             continue
         payload = dict(row.evidence_payload or {})
+        if payload.get("handoff_permission_held") and row.source_permission_id is None:
+            continue
         provenance = payload.get("provenance") if isinstance(payload.get("provenance"), dict) else {}
         extraction_method = provenance.get("extraction_method", "manual")
         if row.review_status == 'pending' and extraction_method == 'deterministic_rules':

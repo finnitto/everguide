@@ -1,7 +1,7 @@
 """Screen or transfer drafts from a completed local new-listing run.
 
 Set WAYLANTA_DESTINATION_URL and WAYLANTA_REVIEWER_TOKEN in the environment.
-The default is a read-only preview. Only explicit council JSONL publication can publish.
+The default is a read-only preview. Publishing requires an explicit council upload or verified Overture export.
 """
 import argparse
 from collections import Counter
@@ -46,12 +46,14 @@ def preview_batch(base_url: str, token: str, records: list[dict], *, opener=None
     return result
 
 
-def transfer_draft(base_url: str, token: str, prepared: dict, *, opener=None, publish_council: bool = False) -> dict:
+def transfer_draft(base_url: str, token: str, prepared: dict, *, opener=None, publish_council: bool = False, publish_overture: bool = False) -> dict:
     if not token.strip():
         raise ValueError("A reviewer token is required")
     endpoint = destination_endpoint(base_url).replace("/handoff/preview", "/handoff/drafts")
     if publish_council:
         endpoint += "?publish_council=true"
+    if publish_overture:
+        endpoint += "?publish_overture=true"
     request = Request(endpoint, data=json.dumps(prepared).encode("utf-8"), method="POST",
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
     with (opener or build_opener(_RejectRedirects())).open(request, timeout=30) as response:
@@ -61,7 +63,8 @@ def transfer_draft(base_url: str, token: str, prepared: dict, *, opener=None, pu
     result = json.loads(body)
     if not isinstance(result, dict) or result.get("status") not in {
         "inserted_draft", "skip_existing_overture_id", "skip_existing_council_venue", "review",
-        *(("published",) if publish_council else ()),
+        *(("published",) if publish_council or publish_overture else ()),
+        *(("publication_held",) if publish_overture else ()),
     }:
         raise ValueError("Invalid destination response")
     return result
@@ -70,7 +73,7 @@ def transfer_draft(base_url: str, token: str, prepared: dict, *, opener=None, pu
 def load_run(run_id: int, *, include_prices: bool, limit: int | None = None, include_laptop_published: bool = False):
     preparation_holds = []
     from app.database import SessionLocal
-    from app.models import AuditEvent, OvertureCandidate, OvertureImportRun, PricingEvidence
+    from app.models import AuditEvent, OvertureCandidate, OvertureImportRun, PricingEvidence, SourcePermission
     from app.new_listing_handoff import ApprovedCorrectionsTransfer, LaptopPublicationTransfer, PriceTransfer
     from app.overture_corrections import effective_overture_record
     from pydantic import ValidationError
@@ -115,8 +118,8 @@ def load_run(run_id: int, *, include_prices: bool, limit: int | None = None, inc
                 if candidate.provider_id and candidate.branch_id:
                     price_rows = (db.query(PricingEvidence)
                         .filter_by(provider_id=candidate.provider_id, branch_id=candidate.branch_id)
-                        .filter(PricingEvidence.review_status.in_(["pending", "approved"])).all())
-                fields = PriceTransfer.model_fields
+                        .filter(PricingEvidence.review_status.in_(["pending", "approved", "auto_approved"])).all())
+                fields = PriceTransfer.model_fields.keys() - {"approval", "permission"}
                 try:
                     approved = (ApprovedCorrectionsTransfer(revision=corrections.get("revision"),
                                 fields=corrections["fields"]).model_dump(mode="json") if corrections else None)
@@ -130,8 +133,20 @@ def load_run(run_id: int, *, include_prices: bool, limit: int | None = None, inc
                             laptop_publication = LaptopPublicationTransfer(
                                 run_id=publication_run.id, checked_at=gate.get("checked_at"),
                             ).model_dump(mode="json")
-                    prices = [PriceTransfer(**{key: getattr(row, key) for key in fields}).model_dump(mode="json")
-                              for row in price_rows]
+                    prices = []
+                    for row in price_rows:
+                        if (row.evidence_payload or {}).get("superseded_by_price_id"):
+                            continue
+                        data = {key: getattr(row, key) for key in fields}
+                        permission = db.get(SourcePermission, row.source_permission_id) if row.source_permission_id else None
+                        if permission and permission.provider_id == candidate.provider_id and permission.permission_status == "approved":
+                            data["permission"] = {key: getattr(permission, key) for key in (
+                                "source_url", "source_domain", "permission_basis", "permission_reference", "approved_by",
+                            )}
+                            if row.review_status in {"approved", "auto_approved"} and row.reviewed_by and row.reviewed_at:
+                                data["approval"] = {"status": row.review_status, "reviewed_by": row.reviewed_by,
+                                                    "reviewed_at": row.reviewed_at, "review_notes": row.review_notes}
+                        prices.append(PriceTransfer(**data).model_dump(mode="json", exclude_none=True))
                 except ValidationError:
                     preparation_holds.append({"gers_id": candidate.gers_id, "status": "review",
                                               "reasons": ["invalid_local_transfer_evidence"]})
@@ -190,7 +205,9 @@ def transfer_run_history(destination: str, token: str, runs: list[dict]) -> dict
 
 
 def export_jsonl(directory: Path, run_id: int | None, limit: int | None = None, *,
-                 history_run_ids=(), source_id=None, history_only=False, include_laptop_published=False) -> dict:
+                 history_run_ids=(), source_id=None, history_only=False, include_laptop_published=False, publish_verified_overture=False) -> dict:
+    if publish_verified_overture and run_id is None:
+        raise ValueError("Verified Overture publication requires a local listing run")
     if bool(history_run_ids) != bool(source_id) or len(history_run_ids) > 100 or (history_only and not history_run_ids):
         raise ValueError("Select up to 100 history runs and provide a stable source UUID")
     history = []
@@ -218,6 +235,8 @@ def export_jsonl(directory: Path, run_id: int | None, limit: int | None = None, 
         "record_count": len(records), "listings_sha256": digest.hexdigest(),
         "preparation_holds": holds,
     }
+    if publish_verified_overture:
+        manifest["publish_verified_overture"] = True
     if history:
         body = "".join(row.model_dump_json() + "\n" for row in history).encode("utf-8")
         (directory / "run-history.jsonl").write_bytes(body)
@@ -240,6 +259,9 @@ def upload_jsonl(directory: Path, report: Path, destination: str, token: str, *,
         raise ValueError("Unsupported handoff source")
     if publish_council and (source != "council_venue" or not manifest.get("record_count")):
         raise ValueError("Council publication requires a non-empty council venue export")
+    publish_overture = manifest.get("publish_verified_overture") is True
+    if publish_overture and (source != "overture" or publish_council):
+        raise ValueError("Verified Overture publication requires an Overture-only export")
     history = []
     if "run_history" in manifest:
         from app.handoff_run_history import LaptopRun
@@ -258,6 +280,7 @@ def upload_jsonl(directory: Path, report: Path, destination: str, token: str, *,
     with (directory / "listings.jsonl").open("rb") as listings:
         digest = hashlib.sha256()
         seen = set()
+        publication_postcodes = {}
         for line in listings:
             digest.update(line)
             if source == "council_venue":
@@ -266,6 +289,10 @@ def upload_jsonl(directory: Path, report: Path, destination: str, token: str, *,
             else:
                 prepared = PreparedListing.model_validate_json(line)
                 identity = prepared.record.get("gers_id")
+                if publish_overture and prepared.laptop_publication:
+                    correction = prepared.approved_corrections
+                    postcode = correction.fields.get("postcode").value if correction and "postcode" in correction.fields else prepared.record.get("postcode")
+                    publication_postcodes[identity] = " ".join(str(postcode or "").upper().split())
                 if prepared.source_release != manifest.get("source_release"):
                     raise ValueError("Export record release differs from the manifest")
             if not isinstance(identity, str) or not identity or identity in seen:
@@ -274,11 +301,28 @@ def upload_jsonl(directory: Path, report: Path, destination: str, token: str, *,
         if (len(seen) != manifest.get("record_count")
                 or digest.hexdigest() != manifest.get("listings_sha256")):
             raise ValueError("Listings do not match the manifest count and checksum")
+        postcode_evidence = {}
+        if publication_postcodes:
+            from app.overture_publication import lookup_postcodes
+
+            keys = list(dict.fromkeys(publication_postcodes.values()))
+            for offset in range(0, len(keys), 100):
+                postcode_evidence.update(lookup_postcodes(keys[offset:offset + 100], include_diagnostics=True))
+            if any(item and item.get("_lookup_error") == "unavailable" for item in postcode_evidence.values()):
+                raise RuntimeError("Laptop postcode lookup unavailable; retry before submitting the publication export")
         listings.seek(0)
         with report.open("x", encoding="utf-8", newline="\n") as output:
             for line in listings:
                 prepared = json.loads(line)
-                if publish_council:
+                if publish_overture:
+                    postcode = publication_postcodes.get(prepared["record"]["gers_id"])
+                    postal = postcode_evidence.get(postcode)
+                    if postal and postal.get("country") and postal.get("latitude") is not None and postal.get("longitude") is not None:
+                        prepared["publication_postcode"] = {"postcode": postcode, **{
+                            key: postal[key] for key in ("country", "latitude", "longitude")
+                        }}
+                    result = submit_draft(destination, token, prepared, publish_overture=True)
+                elif publish_council:
                     result = submit_draft(destination, token, prepared, publish_council=True)
                 else:
                     result = submit_draft(destination, token, prepared)
@@ -288,16 +332,18 @@ def upload_jsonl(directory: Path, report: Path, destination: str, token: str, *,
             if history:
                 run_counts = transfer_run_history(destination, token, [row.model_dump(mode="json") for row in history])
                 output.write(json.dumps({"run_history": run_counts}) + "\n")
-    result = {"status": "council_publication" if publish_council else "draft_transfer",
+    result = {"status": "overture_publication" if publish_overture else "council_publication" if publish_council else "draft_transfer",
               "counts": dict(counts), "report": str(report)}
     if history:
         result["run_history"] = run_counts
     return result
 
 
-def submit_draft(destination: str, token: str, prepared: dict, *, publish_council: bool = False) -> dict:
+def submit_draft(destination: str, token: str, prepared: dict, *, publish_council: bool = False, publish_overture: bool = False) -> dict:
     try:
-        if publish_council:
+        if publish_overture:
+            result = transfer_draft(destination, token, prepared, publish_overture=True)
+        elif publish_council:
             result = transfer_draft(destination, token, prepared, publish_council=True)
         else:
             result = transfer_draft(destination, token, prepared)
@@ -328,7 +374,10 @@ def main():
     parser.add_argument("--history-source-id", type=UUID, help="Stable UUID identifying the laptop database")
     parser.add_argument("--publish-council", action="store_true", help="Publish verified council venues that pass destination checks")
     parser.add_argument("--include-laptop-published", action="store_true", help="Include locally published Overture records in a draft export")
+    parser.add_argument("--publish-verified-overture", action="store_true", help="Mark an Overture export for one-step publication of laptop-verified listings")
     args = parser.parse_args()
+    if args.publish_verified_overture and (args.run_id is None or not args.export_jsonl):
+        parser.error("--publish-verified-overture requires --run-id and --export-jsonl")
     if args.publish_council and not args.upload_jsonl:
         parser.error("--publish-council requires --upload-jsonl")
     if args.include_laptop_published and (not args.export_jsonl or args.run_id is None):
@@ -348,7 +397,8 @@ def main():
     if args.export_jsonl:
         print(json.dumps(export_jsonl(args.export_jsonl, args.run_id, args.limit,
                                      history_run_ids=args.history_run_id, source_id=args.history_source_id,
-                                     history_only=args.run_history_only, include_laptop_published=args.include_laptop_published), indent=2))
+                                     history_only=args.run_history_only, include_laptop_published=args.include_laptop_published or args.publish_verified_overture,
+                                     publish_verified_overture=args.publish_verified_overture), indent=2))
         return
     destination = os.environ.get("WAYLANTA_DESTINATION_URL", "")
     token = os.environ.get("WAYLANTA_REVIEWER_TOKEN", "")
