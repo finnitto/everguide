@@ -1,9 +1,10 @@
 """Discover fresh evidence for linked drafts and plan private branch moves."""
+import re
 from collections import deque
 
 from sqlalchemy import select
 
-from app.candidate_quality import normalise_postcode, website_domain
+from app.candidate_quality import is_valid_uk_postcode, normalise_identity_name, normalise_postcode, website_domain
 from app.models import AuditEvent, Branch, OvertureCandidate, Provider, SourceObservation
 from app.overture_service_evidence import (
     SERVICE_SIGNALS, SPECIALIST_CLASSES, VENUE_CLASSES, _street, named_branch_proof,
@@ -11,6 +12,31 @@ from app.overture_service_evidence import (
 from app.website_checks import verify_candidate
 
 FUNERAL = "funeral_director_candidate"
+
+
+def visible_address_proof(page, row, category):
+    """Tie the named service to a short exact address on a checked page."""
+    if category in SPECIALIST_CLASSES:
+        return None
+    street = _street(row.get("address_line_1"))
+    code = normalise_postcode(row.get("postcode"))
+    name = normalise_identity_name(row.get("name"))
+    if not name or len(street) < 6 or not is_valid_uk_postcode(code):
+        return None
+    for window in page.get("postal_text_windows") or []:
+        normalized = _street(window)
+        found = {normalise_postcode(match) for match in re.findall(
+            r"\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b", window, re.I)}
+        if found != {code} or not re.search(r"(?<!\w)" + re.escape(street) + r"(?!\w)", normalized):
+            continue
+        if re.search(r"\b(?:permanently closed|no longer operating|former)\b", window, re.I):
+            continue
+        if name not in normalise_identity_name(window):
+            continue
+        return {"service_class": category, "name": name, "postcode": code, "street": street,
+                "source_url": page["final_url"], "content_sha256": page["content_sha256"],
+                "service_url": page["final_url"], "service_sha256": page["content_sha256"]}
+    return None
 
 
 def discover_linked_branch(raw, row, category):
@@ -24,6 +50,7 @@ def discover_linked_branch(raw, row, category):
     urls = deque(seeds)
     seen = set()
     pages = []
+    checks = []
     for _ in range(6):
         if not urls:
             break
@@ -34,13 +61,18 @@ def discover_linked_branch(raw, row, category):
         try:
             page = verify_candidate(url)
         except (OSError, ValueError):
+            checks.append({"url": url, "status": "unavailable"})
             continue
         final = page.get("final_url")
+        checks.append({"url": url, "status": page.get("status")})
         if (page.get("status") != "reachable" or page.get("robots_allowed") is not True
                 or not page.get("content_sha256") or not final
                 or website_domain(final) != website_domain(url) or _is_non_first_party_url(final)):
             continue
         pages.append(page)
+        proof = visible_address_proof(page, row, category)
+        if proof:
+            return {"service_branch_evidence": proof, "linked_source_checks": checks}
         if category == FUNERAL:
             entries = [page.get("extracted_data") or {}, *(page.get("named_postal_blocks") or [])]
             matched = next((entry for entry in entries if _candidate_name_matches(raw, entry)
@@ -75,7 +107,7 @@ def discover_linked_branch(raw, row, category):
                 urls.append(follow)
 
     if category not in VENUE_CLASSES:
-        return {}
+        return {"linked_source_checks": checks}
     from app.overture_location_review import _discover_verified_location
     if raw.get("geography_scope") == "england":
         try:
@@ -87,7 +119,7 @@ def discover_linked_branch(raw, row, category):
     council = discover_council_place(str(row.get("name") or ""), str(row.get("postcode") or ""),
                                      address=row.get("address_line_1"), service_class=category)
     if council.get("status") != "matched":
-        return {}
+        return {"linked_source_checks": checks, "linked_council_status": council.get("status")}
     return {"independent_place_identity": council,
             **({"service_branch_evidence": council["service_branch_evidence"]} if council.get("service_branch_evidence") else {})}
 

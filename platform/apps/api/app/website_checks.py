@@ -429,6 +429,16 @@ def _extract_contact_links(decoded, checked_url):
     return links[:3]
 
 
+def _postal_text_windows(decoded):
+    """Keep short visible address contexts, excluding navigation and scripts."""
+    clean = re.sub(r"<(script|style|noscript|nav|footer)\b[^>]*>.*?</\1\s*>", " ", decoded, flags=re.I | re.S)
+    visible = html.unescape(re.sub(r"<[^>]+>", " ", clean))
+    visible = re.sub(r"\s+", " ", visible).strip()
+    postcode = r"\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b"
+    return [visible[max(0, match.start() - 260):match.end() + 40] for match in
+            list(re.finditer(postcode, visible, flags=re.I))[:40]]
+
+
 def _extract_named_postal_blocks(decoded):
     """Extract compact address blocks with an explicit name and postcode."""
     blocks = []
@@ -669,6 +679,7 @@ def verify_candidate(url: str, *, read_cemetery_document=False, read_council_tex
             "place_links": _extract_place_links(decoded, current_url),
             "contact_links": _extract_contact_links(decoded, current_url),
             "named_postal_blocks": _extract_named_postal_blocks(decoded),
+            "postal_text_windows": _postal_text_windows(decoded),
             "site_search": _extract_same_site_search(decoded, current_url),
             "redirect_count": redirects_followed,
             "detail": ("Technical reachability and structured business identity signals were checked. "
