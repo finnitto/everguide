@@ -528,3 +528,51 @@ def test_render_jobs_launch_only_registered_workflow_tasks_and_track_completion(
     assert run.status == "completed" and run.started_at and run.completed_at
     assert run.records_processed == run.records_received == 5
     assert run.outcomes["steps"]["prices"]["outcomes"] == {"completed": 5}
+
+def test_verified_branch_reattachment_preserves_public_branch_and_moves_draft_observation(db):
+    from app.overture_linked_drafts import attach_private_branch, reattachment_plan
+
+    result = insert_prepared_draft(db, prepared(), reviewer="reviewer")
+    candidate = db.get(OvertureCandidate, result["candidate_id"])
+    draft = db.get(Branch, candidate.branch_id)
+    original = draft.provider
+    parent = Provider(trading_name=original.trading_name, website=original.website,
+                      provider_type="funeral_director", status="published")
+    public = Branch(branch_name="Existing branch", address_line_1="2 Second Street",
+                    town_city="Rayleigh", postcode="SS6 8AA", status="published")
+    parent.branches.append(public)
+    db.add(parent)
+    db.flush()
+    proof = {"source_url": "https://example.test/our-branches/rayleigh", "content_sha256": "a" * 64}
+    target, reason = reattachment_plan(db, candidate, original, draft, proof)
+    assert target == parent and reason is None
+    assert draft.provider == original
+    attach_private_branch(db, candidate, original, draft, parent, proof)
+    assert draft.provider_id == candidate.provider_id == parent.id
+    assert db.get(SourceObservation, candidate.source_observation_id).provider_id == parent.id
+    assert public.provider_id == parent.id and public.status == "published"
+    assert draft.status == original.status == "draft"
+    assert db.query(AuditEvent).filter_by(action="verified_draft_branch_reattached").count() == 1
+
+
+def test_verified_branch_reattachment_holds_same_postcode_and_provider_dependencies(db):
+    from app.models import SourcePermission
+    from app.overture_linked_drafts import reattachment_plan
+
+    result = insert_prepared_draft(db, prepared(), reviewer="reviewer")
+    candidate = db.get(OvertureCandidate, result["candidate_id"])
+    draft = db.get(Branch, candidate.branch_id)
+    original = draft.provider
+    parent = Provider(trading_name=original.trading_name, website=original.website,
+                      provider_type="funeral_director", status="published")
+    existing = Branch(branch_name="Existing branch", address_line_1="2 Second Street",
+                      town_city="Rayleigh", postcode=draft.postcode, status="published")
+    parent.branches.append(existing)
+    db.add(parent)
+    db.flush()
+    proof = {"source_url": "https://example.test/our-branches/rayleigh", "content_sha256": "a" * 64}
+    assert reattachment_plan(db, candidate, original, draft, proof) == (None, "verified_branch_location_conflict")
+    existing.postcode = "SS6 8AA"
+    db.add(SourcePermission(provider_id=original.id, source_url="https://example.test", source_domain="example.test",
+                            permission_basis="provider consent", permission_status="approved"))
+    assert reattachment_plan(db, candidate, original, draft, proof) == (None, "draft_branch_has_provider_scoped_dependencies")
