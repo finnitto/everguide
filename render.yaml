@@ -41,6 +41,27 @@ services:
         sync: false
       - fromGroup: waylanta-job-settings
 
+  - type: workflow
+    name: waylanta-directory
+    runtime: python
+    region: frankfurt
+    rootDir: platform/apps/api
+    buildCommand: pip install -r requirements-workflow.txt
+    startCommand: python -m app.render_workflow
+    autoDeployTrigger: 'off'
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.12
+      - key: DATABASE_URL
+        fromDatabase: { name: waylanta-db, property: connectionString }
+      - key: REDIS_URL
+        fromService: { type: keyvalue, name: waylanta-queue, property: connectionString }
+      - key: CELERY_BROKER_URL
+        fromService: { type: keyvalue, name: waylanta-queue, property: connectionString }
+      - key: CELERY_RESULT_BACKEND
+        fromService: { type: keyvalue, name: waylanta-queue, property: connectionString }
+      - fromGroup: waylanta-job-settings
+
   - type: web
     runtime: docker
     name: waylanta-web

@@ -61,7 +61,7 @@ Track spend and rerun the same load test after each change. [Render service scal
 
 ## Optional directory jobs on Render
 
-The Jobs page keeps laptop actions and offers a separate **Run on Render** section when the staging API has a server-only `RENDER_JOBS_API_KEY` and its own `RENDER_JOBS_SERVICE_ID`. Use a staging-scoped key permitted to create and read one-off jobs. Set these only on the API service. The Blueprint leaves the option disabled by default.
+Sync the staging Blueprint to provision the `waylanta-directory` Workflow and register `directory_small` and `directory_england` in Frankfurt. In the staging API service, set `RENDER_WORKFLOW_SLUG` to the prefix before `/directory_small` shown in the Workflow dashboard and set `RENDER_WORKFLOW_RUN_KEY` to a staging-scoped Render key with only **Run workflow tasks** set to **Run**. Store the token only on the API service. The API submits a registered task with the directory run ID. The task writes timestamps and outcomes to staging Postgres, which lets Run history work without Workflow read permission.
 
 Select a job and scope explicitly. **Small batch** caps candidate checks at five, limits the Overture import to five pilot records, and limits council discovery to one authority. England-wide runs use separate temporary compute with more memory. The runner exits when the selected work finishes. The public API does not perform the discovery or enrichment, and neither a standing worker nor a schedule is required. Run history records the Render execution and the outcome of each step.
 

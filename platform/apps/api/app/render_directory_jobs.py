@@ -1,10 +1,9 @@
 """Explicit Render jobs. The module runs in temporary job compute, never in the web process."""
 import json
 import re
-import sys
 from typing import Literal
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -15,6 +14,9 @@ from sqlalchemy import exists, text
 from app.config import settings
 from app.database import SessionLocal
 from app.models import OvertureCandidate, OvertureImportRun, PricingEvidence
+
+
+WORKFLOW_TIMEOUTS = {"small": 1800, "england": 86400}
 
 
 class RenderJobInput(BaseModel):
@@ -28,40 +30,37 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 def render_jobs_available():
-    return (bool(settings.render_jobs_api_key.get_secret_value()) and
-            bool(re.fullmatch(r"srv-[a-z0-9]+", settings.render_jobs_service_id)))
+    return (bool(settings.render_workflow_run_key.get_secret_value()) and
+            bool(re.fullmatch(r"[a-z0-9][a-z0-9-]*", settings.render_workflow_slug)))
 
 
-def _render_request(path, payload=None):
-    data = json.dumps(payload).encode() if payload is not None else None
-    request = Request(f"https://api.render.com/v1/services/{settings.render_jobs_service_id}/jobs{path}",
-        data=data, headers={"Authorization": f"Bearer {settings.render_jobs_api_key.get_secret_value()}",
+def _render_request(payload):
+    data = json.dumps(payload).encode()
+    request = Request("https://api.render.com/v1/task-runs",
+        data=data, headers={"Authorization": f"Bearer {settings.render_workflow_run_key.get_secret_value()}",
                            "Content-Type": "application/json"})
     with build_opener(_NoRedirect()).open(request, timeout=6) as response:
         return json.load(response)
 
 
 def reconcile_render_jobs(db):
-    """Reflect failures that occurred before the application runner could update the run."""
-    if not render_jobs_available():
-        return
-    active = db.query(OvertureImportRun).filter(OvertureImportRun.status.in_(["queued", "running"]),
-        OvertureImportRun.outcomes["_meta"]["run_type"].as_string() == "render_job").all()
+    """Expire jobs whose registered task never reported back, using only local data."""
+    now = datetime.now(timezone.utc)
+    active = db.query(OvertureImportRun).filter(
+        OvertureImportRun.status.in_(["queued", "running"]),
+        OvertureImportRun.outcomes["_meta"]["ingestion_method"].as_string() == "render_workflow",
+    ).with_for_update().all()
     for run in active:
-        job_id = run.outcomes["_meta"].get("render_job_id", "")
-        if not re.fullmatch(r"job-[a-z0-9]+", job_id):
-            continue
-        try:
-            status = _render_request("/" + job_id).get("status")
-        except (OSError, ValueError):
-            continue
-        if status in {"failed", "canceled", "cancelled", "succeeded"}:
-            db.refresh(run)
-            if run.status in {"queued", "running"}:
-                run.status = "failed"
-                run.error_message = f"Render job ended ({status}) before the directory run completed."
-                run.completed_at = datetime.now(timezone.utc)
-                db.commit()
+        timestamp = run.started_at or run.created_at
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=timezone.utc)
+        seconds = WORKFLOW_TIMEOUTS[run.outcomes["_meta"]["scope"]] if run.started_at else 1800
+        if now >= timestamp + timedelta(seconds=seconds + 120):
+            run.status = "failed"
+            run.error_message = "Render did not report completion within the workflow time limit."
+            run.completed_at = now
+    if active:
+        db.commit()
 
 
 def _create_render_run(db, payload, reviewer):
@@ -71,7 +70,7 @@ def _create_render_run(db, payload, reviewer):
             OvertureImportRun.outcomes["_meta"]["run_type"].as_string() == "render_job").first():
         raise HTTPException(409, "A Render directory job is already active.")
     run = OvertureImportRun(status="queued", outcomes={"_meta": {
-        "run_type": "render_job", "ingestion_method": "render_on_demand", "job_kind": payload.job,
+        "run_type": "render_job", "ingestion_method": "render_workflow", "job_kind": payload.job,
         "scope": payload.scope, "requested_by": reviewer,
     }})
     db.add(run)
@@ -85,10 +84,13 @@ def start_render_job(db, payload, reviewer):
     reconcile_render_jobs(db)
     run = _create_render_run(db, payload, reviewer)
     try:
-        job = _render_request("", {"startCommand": f"python -m app.render_directory_jobs {run.id}",
-                                   "planId": "plan-srv-010" if payload.scope == "england" or payload.job in {"import", "councils", "pipeline"} else "plan-srv-008"})
+        job = _render_request({
+            "task": f"{settings.render_workflow_slug}/directory_{payload.scope}",
+            "input": [run.id],
+            "idempotencyKey": f"directory-run-{run.id}",
+        })
         job_id = job.get("id", "") if isinstance(job, dict) else ""
-        if not re.fullmatch(r"job-[a-z0-9]+", job_id):
+        if not isinstance(job_id, str) or not re.fullmatch(r"trn-[a-z0-9]+", job_id):
             raise ValueError("Invalid Render job response")
     except (HTTPError, URLError, OSError, ValueError) as exc:
         db.refresh(run)
@@ -98,10 +100,11 @@ def start_render_job(db, payload, reviewer):
             run.error_message = "Render did not confirm that the job was started."
             db.commit()
         raise HTTPException(502, "Render did not confirm that the job was started.") from exc
-    db.refresh(run)
-    run.outcomes = {**run.outcomes, "_meta": {**run.outcomes["_meta"], "render_job_id": job_id}}
+    db.refresh(run, with_for_update=True)
+    if run.status == "queued":
+        run.outcomes = {**run.outcomes, "_meta": {**run.outcomes["_meta"], "render_task_run_id": job_id}}
     db.commit()
-    return {"run_id": run.id, "status": run.status, "render_job_id": job_id}
+    return {"run_id": run.id, "status": run.status, "render_task_run_id": job_id}
 
 
 def _run_step(job, scope, run_id):
@@ -194,14 +197,16 @@ def _run_step(job, scope, run_id):
     return {"checked": len(ids), "outcomes": dict(outcomes)}
 
 
-def run_from_render(run_id):
-    # Only the command generated from an explicit database request reaches here.
+def run_from_render(run_id, scope, task_run_id):
     with SessionLocal() as db:
         run = db.query(OvertureImportRun).filter_by(id=run_id).with_for_update().one()
         meta = run.outcomes["_meta"]
-        if run.status != "queued" or meta.get("run_type") != "render_job":
+        if (run.status != "queued" or meta.get("ingestion_method") != "render_workflow"
+                or meta.get("scope") != scope
+                or meta.get("render_task_run_id", task_run_id) != task_run_id):
             raise RuntimeError("Render job does not match a queued directory request.")
         job, scope = meta["job_kind"], meta["scope"]
+        run.outcomes = {**run.outcomes, "_meta": {**meta, "render_task_run_id": task_run_id}}
         run.status = "running"
         run.started_at = datetime.now(timezone.utc)
         db.commit()
@@ -222,6 +227,7 @@ def run_from_render(run_id):
             run.status = "completed"
             run.completed_at = datetime.now(timezone.utc)
             db.commit()
+        return results
     except Exception:
         with SessionLocal() as db:
             run = db.get(OvertureImportRun, run_id)
@@ -231,12 +237,3 @@ def run_from_render(run_id):
             run.outcomes = {**run.outcomes, "steps": results}
             db.commit()
         raise
-
-
-if __name__ == "__main__":
-    if sys.argv[1:] == ["--small-prices"]:
-        with SessionLocal() as db:
-            run_id = _create_render_run(db, RenderJobInput(job="prices"), "operator:render-smoke").id
-        run_from_render(run_id)
-    else:
-        run_from_render(int(sys.argv[1]))
