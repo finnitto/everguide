@@ -1,5 +1,5 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 
 class Settings(BaseSettings):
     app_name: str = "Everguide"
@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     new_listing_workflow_enabled: bool = False
     # Enable only on an explicitly configured staging destination.
     new_listing_handoff_enabled: bool = False
+    render_jobs_api_key: SecretStr = SecretStr("")
+    render_jobs_service_id: str = ""
     overture_feed_daily_hour: int = 4
     overture_feed_daily_minute: int = 30
     overture_feed_batch_size: int = 500

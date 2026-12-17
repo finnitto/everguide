@@ -66,6 +66,12 @@ PRICE_PAGE_HINT = re.compile(
     r"(price|pricing|cost|standardis[se]d[-_ ]price|funeral[-_ ]prices|price[-_ ]list)",
     re.I,
 )
+STANDARD_PRICE_LINK = re.compile(r"standardi[sz]ed[-_ /]+price[-_ /]+list", re.I)
+PRICE_NAVIGATION_HINT = re.compile(
+    r"\b(?:arranging(?: a)? funeral|planning(?: a)? funeral|funeral services|funeral options|"
+    r"funeral information|downloads|useful documents)\b", re.I,
+)
+MAX_PRICE_LINK_DEPTH = 2
 ACCESS_CHALLENGE_HINT = re.compile(
     r"(pardon our interruption|verify you are human|checking your browser|"
     r"captcha|unusual traffic|access denied|automated requests)",
@@ -443,7 +449,8 @@ def _fetch_price_pages(
         return []
 
     limit = min(max(int(max_pages), 1), MAX_PAGES_HARD_LIMIT)
-    candidates = [(urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", parsed.query, "")), False)]
+    start_url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", parsed.query, ""))
+    candidates = {start_url: (0, 0, False)}
     pages: list[dict] = []
     seen: set[str] = set()
     total_chars = 0
@@ -451,7 +458,8 @@ def _fetch_price_pages(
     source_host_key = _provider_host_key(host)
 
     while candidates and diagnostics["pages_attempted"] < limit and total_chars < MAX_TOTAL_TEXT:
-        url, linked_document = candidates.pop(0)
+        url = min(candidates, key=lambda candidate: candidates[candidate][:2])
+        _, depth, linked_document = candidates.pop(url)
         if url in seen:
             continue
         seen.add(url)
@@ -548,6 +556,10 @@ def _fetch_price_pages(
             continue
 
         source_sha256 = hashlib.sha256(body).hexdigest()
+        standard_price_list_document = bool(is_pdf and any(
+            number == 1 and any(re.fullmatch(r"standardi[sz]ed\s+price\s+list", line, re.I) for line in lines[:12])
+            for number, lines, _ in page_texts
+        ))
         for page_number, lines, positioned_fragments in page_texts:
             text = _normalise_space(" ".join(lines))
             if not _explicit_gbp_amounts(text):
@@ -560,6 +572,7 @@ def _fetch_price_pages(
                     "lines": lines,
                     "sha256": source_sha256,
                     "source_format": "pdf" if is_pdf else "html",
+                    "standard_price_list_document": standard_price_list_document,
                     "source_page_number": page_number,
                     "positioned_fragments": positioned_fragments,
             })
@@ -567,28 +580,34 @@ def _fetch_price_pages(
             if len(pages) >= limit or total_chars >= MAX_TOTAL_TEXT:
                 break
 
-        # The homepage can be only a navigation page. Follow its price-list
-        # links even when it contains no GBP amounts of its own.
-        if len(seen) == 1:
+        # Keep the same fetch budget, but give an explicitly linked standard
+        # price list priority over brochures and one intermediate navigation page.
+        if depth < MAX_PRICE_LINK_DEPTH:
             for link in page_links:
                 href = link["href"]
-                absolute = urllib.parse.urljoin(final_url, href)
-                linked = urllib.parse.urlsplit(absolute)
-                link_is_pdf = linked.path.lower().endswith(".pdf")
-                link_is_price_document = bool(PRICE_PAGE_HINT.search(linked.path + " " + href + " " + link["text"]))
-                linked_host_key = _provider_host_key(linked.hostname) if linked.hostname else ""
-                same_provider_host = linked_host_key == source_host_key
-                if (linked.scheme.lower() != "https" or linked.hostname is None
-                        or linked.port not in (None, 443)
-                        or (not same_provider_host and not (link_is_pdf or link_is_price_document))
-                        or (not linked.path.lower().endswith(".pdf")
-                            and not link_is_price_document)):
+                try:
+                    linked = urllib.parse.urlsplit(urllib.parse.urljoin(final_url, href))
+                    if (linked.scheme != "https" or not linked.hostname or linked.username or linked.password
+                            or linked.port not in (None, 443)):
+                        continue
+                except ValueError:
                     continue
+                label = f"{urllib.parse.unquote(linked.path)} {link['text']}"
+                same_host = _provider_host_key(linked.hostname) == source_host_key
+                is_pdf_link = linked.path.lower().endswith(".pdf")
+                is_price_link = bool(PRICE_PAGE_HINT.search(label))
+                navigation = depth == 0 and same_host and bool(PRICE_NAVIGATION_HINT.search(label.replace("-", " ")))
+                if not (is_price_link or is_pdf_link or navigation):
+                    continue
+                if not same_host and not (is_price_link or is_pdf_link):
+                    continue
+                priority = 0 if STANDARD_PRICE_LINK.search(label) else 1 if is_price_link else 2 if navigation else 3
                 clean_path = urllib.parse.quote(linked.path, safe="/%:@!$&'()*+,;=-._~%")
                 clean_query = urllib.parse.quote(linked.query, safe="/?@!$&'()*+,;=:%-._~")
                 clean = urllib.parse.urlunsplit((linked.scheme, linked.netloc, clean_path, clean_query, ""))
-                if clean not in seen and all(existing != clean for existing, _ in candidates):
-                    candidates.append((clean, not same_provider_host))
+                entry = (priority, depth + 1, not same_host)
+                if clean not in seen and (clean not in candidates or entry[:2] < candidates[clean][:2]):
+                    candidates[clean] = entry
         if candidates and diagnostics["pages_attempted"] < limit:
             time.sleep(0.2)
 
@@ -1585,10 +1604,10 @@ def _price_auto_approval_reason(price: dict, pages: list[dict], permission: Sour
     if price.get("price_basis") != "fixed" or price.get("amount_upper") is not None or price["amount"] <= 0:
         return "variable_or_zero_price"
     patterns = {
-        ("attended_funeral", "attended_funeral"): r"attended\s+funeral(?:\s*\(funeral\s+director['’]s?\s+charges?\s+only\))?",
+        ("attended_funeral", "attended_funeral"): r"attended\s+funeral(?:\s*\(funeral\s+director(?:['’]?s)?\s+charges?\s+only\))?",
         ("unattended_funeral", "unattended_funeral"): r"unattended\s+funeral",
-        ("unattended_funeral", "unattended_cremation"): r"cremation(?:\s*\(funeral\s+director['’]s?\s+charges?\s+plus\s+the\s+cremation\s+fee\))?",
-        ("unattended_funeral", "unattended_burial"): r"burial(?:\s*\(funeral\s+director['’]s?\s+charges?\s+only\))?",
+        ("unattended_funeral", "unattended_cremation"): r"cremation(?:\s*\(funeral\s+director(?:['’]?s)?\s+charges?\s+plus\s+the\s+cremation\s+fee\))?",
+        ("unattended_funeral", "unattended_burial"): r"burial(?:\s*\(funeral\s+director(?:['’]?s)?\s+charges?\s+only\))?",
     }
     label = patterns.get((price.get("standard_price_list_section"), price.get("service_category")))
     quote = _normalise_space(price.get("source_quote") or "")
@@ -1609,7 +1628,9 @@ def _price_auto_approval_reason(price: dict, pages: list[dict], permission: Sour
                         and (other.get('amount') != price.get('amount') or other.get('amount_upper') != price.get('amount_upper')
                              or other.get('price_basis') != price.get('price_basis'))):
                     return 'conflicting_service_amounts'
-    if not label or not re.fullmatch(label + r"\s*[:|–—-]?\s*£\s*[\d,]+(?:\.\d{2})?\s*", quote, re.I):
+    gbp = r"£\s*[\d,]+(?:\.\d{2})?"
+    amount_text = gbp if additional else rf"(?:{gbp}|\[\s*{gbp}\s*\])\.?"
+    if not label or not re.fullmatch(label + rf"\s*[:|–—-]?\s*{amount_text}\s*", quote, re.I):
         return "ambiguous_service_or_price"
     if _explicit_gbp_amounts(quote) != {price["amount"]}:
         return "amount_not_uniquely_supported"
@@ -1617,6 +1638,7 @@ def _price_auto_approval_reason(price: dict, pages: list[dict], permission: Sour
                  and p.get("source_page_number") == price.get("source_page_number")), None)
     page_text = str(page.get('title') or '') + ' ' + str(page.get('text') or '') if page else ''
     if not page or not (re.search(r"standardi[sz]ed\s+price\s+list", page_text, re.I)
+                        or (page.get("source_format") == "pdf" and page.get("standard_price_list_document") is True)
                         or (additional and re.search(r'\bfuneral\b', page_text, re.I)
                             and re.search(r'\badditional\b', page_text, re.I))):
         return "standard_list_not_identified"

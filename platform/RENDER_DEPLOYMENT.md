@@ -59,6 +59,12 @@ Start with one web instance and one API instance. Load-test postcode and radius 
 
 Track spend and rerun the same load test after each change. [Render service scaling](https://render.com/docs/scaling)
 
+## Optional directory jobs on Render
+
+The Jobs page keeps laptop actions and offers a separate **Run on Render** section when the staging API has a server-only `RENDER_JOBS_API_KEY` and its own `RENDER_JOBS_SERVICE_ID`. Use a staging-scoped key permitted to create and read one-off jobs. Set these only on the API service. The Blueprint leaves the option disabled by default.
+
+Select a job and scope explicitly. **Small batch** caps candidate checks at five, limits the Overture import to five pilot records, and limits council discovery to one authority. England-wide runs use separate temporary compute with more memory. The runner exits when the selected work finishes. The public API does not perform the discovery or enrichment, and neither a standing worker nor a schedule is required. Run history records the Render execution and the outcome of each step.
+
 ## Laptop processing and draft handoff
 
 Run England-wide Overture imports, council discovery and enrichment on the laptop. The local new-listing workflow checks newly discovered records. Its scope is funeral directors, direct cremation and repatriation specialists, cemeteries, crematoria and natural burial grounds. Candidate evidence must establish the appropriate category; ambiguous records are exceptions. An Overture category's availability and coverage must be checked rather than assumed.

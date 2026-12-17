@@ -40,6 +40,7 @@ from app.service_categories import pilot_category_name_supported, OVERTURE_RELAT
 from app.council_venues import COUNCIL_VENUE_SOURCE, VENUE_TYPES
 from app.new_listing_handoff import PreparedCouncilVenue, PreparedListing, PriceTransfer, PublicationPostcode, insert_council_draft, insert_prepared_draft, _lock_destination_for_insert, transfer_approved_prices
 
+from app.render_directory_jobs import RenderJobInput, reconcile_render_jobs, render_jobs_available, start_render_job
 from app.handoff_run_history import LaptopRun, RUN_HISTORY_ACTION, import_laptop_runs
 
 router = APIRouter(prefix="/api/v1/overture", tags=["Overture discovery and approval"], dependencies=[Depends(require_identity_reviewer)])
@@ -824,12 +825,19 @@ def _run_dict(run, db=None):
         "created_at": run.created_at, "started_at": run.started_at, "completed_at": run.completed_at}
 
 
+@router.post("/render-jobs", status_code=202)
+def launch_render_directory_job(payload: RenderJobInput, reviewer: str = Depends(require_identity_reviewer),
+                                db: Session = Depends(get_db)):
+    return start_render_job(db, payload, reviewer)
+
+
 @router.get("/status", dependencies=[Depends(require_identity_reviewer)])
 def overture_status(db: Session = Depends(get_db)):
     counts = dict(db.query(OvertureCandidate.outcome, func.count(OvertureCandidate.id)).group_by(OvertureCandidate.outcome).all())
     latest = db.query(OvertureImportRun).order_by(OvertureImportRun.id.desc()).first()
     last_check = db.query(AuditEvent).filter(AuditEvent.entity_type == "overture_feed").order_by(AuditEvent.id.desc()).first()
-    return {"pipeline_enabled": True, "automatic_processing": settings.overture_auto_process,
+    return {"pipeline_enabled": True, "render_jobs_available": render_jobs_available(),
+        "automatic_processing": settings.overture_auto_process,
         "new_listing_workflow_enabled": settings.new_listing_workflow_enabled,
         "automatic_enrichment_enabled": settings.overture_auto_process and settings.price_enrichment_enabled,
         "price_enrichment_enabled": settings.price_enrichment_enabled,
@@ -1047,6 +1055,8 @@ def list_overture_imports(limit: int = 20, db: Session = Depends(get_db), includ
                    .order_by(finished.desc(), AuditEvent.id.desc()).limit(limit))
         return {"items": [LaptopRun.model_validate(detail).history_item(audit_id) for audit_id, detail in history]}
 
+    if include_activity:
+        reconcile_render_jobs(db)
     active_states = ["queued", "running", "processing", "price_enrichment"]
     running = db.query(OvertureImportRun).filter(OvertureImportRun.status.in_(active_states)).order_by(OvertureImportRun.id.desc()).all()
     recent = db.query(OvertureImportRun).filter(~OvertureImportRun.status.in_(active_states))

@@ -488,3 +488,42 @@ def test_backfill_approves_existing_price_without_creating_duplicate(db, monkeyp
     visible, = providers._public_price_rows(db, branch.provider, branch)
     assert visible["verification_status"] == "automatically_checked"
     assert visible["includes"] == ["Transport"] and visible["amount_upper"] == "1500.00"
+
+
+def test_render_jobs_launch_only_fixed_commands_and_track_completion(db, monkeypatch):
+    from pydantic import SecretStr
+    from app import render_directory_jobs as jobs
+    from app.config import settings
+    from app.models import OvertureImportRun
+
+    monkeypatch.setattr(settings, "render_jobs_api_key", SecretStr("test-secret"))
+    monkeypatch.setattr(settings, "render_jobs_service_id", "srv-test")
+    requests = []
+    def render_request(path, payload=None):
+        if payload is None:
+            return {"status": "pending"}
+        requests.append(payload)
+        return {"id": "job-test"}
+    monkeypatch.setattr(jobs, "_render_request", render_request)
+    result = jobs.start_render_job(db, jobs.RenderJobInput(job="prices"), "reviewer")
+    assert result["status"] == "queued"
+    assert requests == [{"startCommand": f"python -m app.render_directory_jobs {result['run_id']}",
+                         "planId": "plan-srv-008"}]
+    with pytest.raises(Exception, match="already active"):
+        jobs.start_render_job(db, jobs.RenderJobInput(job="pipeline"), "reviewer")
+
+    class SessionContext:
+        def __enter__(self):
+            return db
+        def __exit__(self, *args):
+            pass
+
+    monkeypatch.setattr(jobs, "SessionLocal", SessionContext)
+    monkeypatch.setattr(jobs, "_run_step", lambda job, scope, run_id: {
+        "checked": 5, "outcomes": {"completed": 5},
+    } if (job, scope) == ("prices", "small") else pytest.fail("Unexpected job"))
+    jobs.run_from_render(result["run_id"])
+    run = db.get(OvertureImportRun, result["run_id"])
+    assert run.status == "completed" and run.started_at and run.completed_at
+    assert run.records_processed == run.records_received == 5
+    assert run.outcomes["steps"]["prices"]["outcomes"] == {"completed": 5}

@@ -1411,3 +1411,49 @@ def test_bulk_price_archive_rejects_stale_selection_atomically():
         archive_pricing(PriceReviewArchiveIn(evidence_ids=[row.id,9999],action='archive',reason='Reviewed'),reviewer='reviewer',db=db)
     assert db.query(PriceReviewArchive).count()==0
     db.close();engine.dispose()
+
+
+def test_bounded_crawler_follows_funeral_navigation_and_prioritizes_standard_list(monkeypatch):
+    from urllib.parse import urlsplit
+    from app import pricing_enrichment as pricing
+
+    pages = {
+        "/": '<a href="/brochure.pdf">Brochure</a><a href="/arranging">Arranging a funeral</a>',
+        "/arranging": '<a href="/information">Prices and information</a>'
+                      '<a href="/standardised">Standardised price list</a>',
+        "/standardised": "<h1>Standardised price list</h1><p>Attended funeral | £2,195</p>",
+    }
+    fetched = []
+    def fetch(url, **kwargs):
+        path = urlsplit(url).path
+        fetched.append(path)
+        headers = Message()
+        headers["Content-Type"] = "text/html; charset=utf-8"
+        return 200, headers, pages[path].encode(), url, None, 0
+
+    monkeypatch.setattr(pricing, "_validate_public_https", lambda url: (urlsplit(url), urlsplit(url).hostname))
+    monkeypatch.setattr(pricing, "_read_robots", lambda _: object())
+    monkeypatch.setattr(pricing, "_fetch_price_document", fetch)
+    monkeypatch.setattr(pricing.time, "sleep", lambda _: None)
+    source = _fetch_price_pages("https://example-funerals.co.uk/", max_pages=3)
+    assert fetched == ["/", "/arranging", "/standardised"]
+    assert source[0]["lines"][-1] == "Attended funeral | £2,195"
+
+
+@pytest.mark.parametrize("quote", [
+    "Cremation (funeral directors charges plus the cremation fee) £1,425",
+    "Cremation (funeral director’s charges plus the cremation fee) | [£1,425]",
+    "Cremation (funeral director’s charges plus the cremation fee) | £1425.",
+])
+def test_exact_standard_cremation_price_accepts_source_typography(quote):
+    from app.pricing_enrichment import _price_auto_approval_reason
+    provider = Provider(id=1, trading_name="Example")
+    permission = SourcePermission(provider_id=1, source_domain="example.co.uk", permission_status="approved")
+    url = "https://example.co.uk/prices"
+    price = {"source_page_url": url, "source_quote": quote, "currency": "GBP",
+             "fee_type": "package", "price_basis": "fixed", "amount": Decimal("1425"),
+             "standard_price_list_section": "unattended_funeral", "service_category": "unattended_cremation"}
+    page = {"url": url, "title": "Standardised price list", "lines": [quote]}
+    assert _price_auto_approval_reason(price, [page], permission, provider) is None
+    assert _price_auto_approval_reason({**price, "source_quote": quote + " excluding cremation fees"},
+                                       [page], permission, provider) == "ambiguous_service_or_price"

@@ -86,7 +86,7 @@ VENUE_SOURCES = {"south_bristol": _south_bristol, "coleford": _coleford}
 
 
 @celery_app.task(name="everguide.council.publish_venues", bind=True)
-def publish_council_sources(self):
+def publish_council_sources(self, authority_limit=None):
     from app.routers.council_venues import publish_verified_council_venue
 
     if not (settings.new_listing_workflow_enabled and settings.council_venue_auto_publish):
@@ -135,13 +135,16 @@ def publish_council_sources(self):
             coverage_error = None
             try:
                 authorities = english_councils()
+                if authority_limit is not None:
+                    authorities = dict(sorted(authorities.items())[:authority_limit])
             except (OSError, ValueError, HTTPTransportError) as exc:
                 authorities = {}
                 coverage_error = str(exc)[:300]
-            run.records_received = len(VENUE_SOURCES) + len(authorities.keys() | authorities_done.keys())
+            fixed_sources = VENUE_SOURCES if authority_limit is None else {}
+            run.records_received = len(fixed_sources) + len(authorities.keys() | authorities_done.keys())
             run.outcomes = {**run.outcomes, "authority_directory_error": coverage_error, "authorities_in_scope": len(authorities)}
             db.commit()
-            for name, extract in VENUE_SOURCES.items():
+            for name, extract in fixed_sources.items():
                 if name in results:
                     continue
                 try:
@@ -157,7 +160,7 @@ def publish_council_sources(self):
                 gis_catalogue = {}
                 run.outcomes = {**run.outcomes, "gis_catalogue_error": str(exc)[:300]}
                 db.commit()
-            with ThreadPoolExecutor(max_workers=8) as pool:
+            with ThreadPoolExecutor(max_workers=8 if authority_limit is None else 1) as pool:
                 pending = {pool.submit(discover_authority_venues, authority, gis_catalogue=gis_catalogue): code
                            for code, authority in authorities.items() if code not in authorities_done}
                 for future in as_completed(pending):

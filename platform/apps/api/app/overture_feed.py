@@ -234,7 +234,7 @@ def _scheduled_run_for_task(db, release: str, task_id: str | None, *, pilot: boo
 
 
 @celery_app.task(name="everguide.overture.poll_latest_release", bind=True, max_retries=3, default_retry_delay=300)
-def poll_latest_overture_release(self, force: bool = False, pilot: bool = False):
+def poll_latest_overture_release(self, force: bool = False, pilot: bool = False, record_limit: int | None = None):
     """Check STAC daily; a deliberate force also scans an unchanged release."""
     if not settings.overture_feed_enabled:
         logger.info("Overture scheduled feed is disabled; skipping release check")
@@ -278,7 +278,8 @@ def poll_latest_overture_release(self, force: bool = False, pilot: bool = False)
             england_batch = [record for record in batch if _inside_boundary(
                 england_geometry, record.get("longitude"), record.get("latitude")) is True]
             if pilot:
-                england_batch = england_batch[:max(0, PILOT_MAX_RECORDS - total)]
+                limit = min(PILOT_MAX_RECORDS, record_limit) if record_limit is not None else PILOT_MAX_RECORDS
+                england_batch = england_batch[:max(0, limit - total)]
             for record in england_batch:
                 record["source_release"] = release
                 record["version"] = release
@@ -295,7 +296,7 @@ def poll_latest_overture_release(self, force: bool = False, pilot: bool = False)
             run.outcomes = {**(run.outcomes or {}), "_meta": meta}
             db.commit()
             logger.info("Overture release %s run %s: batch %s complete; %s England records", release, run_id, batches, total)
-            if pilot and total >= PILOT_MAX_RECORDS:
+            if pilot and total >= limit:
                 break
         run = db.get(OvertureImportRun, run_id)
         # Candidates to process exclude existing and out-of-scope scan rows.
