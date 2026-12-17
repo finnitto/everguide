@@ -509,6 +509,11 @@
   .admin-workspace .directory-jobs .activity-details { flex-basis: calc(100% - 55px); }
   .admin-workspace .directory-jobs .activity-row button { margin-left: 49px; }
 }
+.admin-workspace .directory-jobs .render-job-form { align-items: end; }
+.admin-workspace .directory-jobs .render-job-form .activity-icon { align-self: start; }
+.admin-workspace .render-job-fields { display: flex; flex-wrap: wrap; gap: 10px 14px; margin-top: 12px; }
+.admin-workspace .render-job-fields label { display: grid; gap: 4px; max-width: 100%; font-size: 12px; }
+.admin-workspace .render-job-fields select { width: 100%; }
 .admin-workspace .directory-jobs .modern-btn.soft { min-height: 34px; padding: 6px 10px; font-size: 12px; }
 .admin-workspace .history-more { display: flex; justify-content: center; padding-top: 16px; }
 .admin-workspace .listing-source-nav { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }

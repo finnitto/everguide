@@ -98,6 +98,7 @@ export default function AdminPage(){
 function DirectoryWorkspace() {
  const {token, rejectToken} = useReviewerSession();
  const [loadedQueue, setLoadedQueue] = useState(false);
+ const [jobSource, setJobSource] = useState<"laptop" | "render">();
  const [renderJob,setRenderJob] = useState<RenderJob>("prices");
  const [renderScope,setRenderScope] = useState<"small"|"england">("small");
  const [historyLimit, setHistoryLimit] = useState(20);
@@ -209,6 +210,7 @@ function DirectoryWorkspace() {
   activity: "Track discovery, enrichment and publication runs.",
   coverage: "Track council venue listings and Overture candidate outcomes.",
  };
+ const renderJobsSelected = jobSource === "render" || (jobSource === undefined && Boolean(status?.render_jobs_available));
  return <AdminWorkspace section={section} description={descriptions[section]}
    refresh={["overview","exceptions","activity","jobs"].includes(section) ? () => void load() : undefined}>
    {error&&<div className="modern-alert error" role="alert">{error}</div>}{notice&&<div className="modern-alert success" role="status">{notice}</div>}
@@ -223,8 +225,15 @@ function DirectoryWorkspace() {
     <div className="pipeline-rows"><div><span className="pipeline-icon"><Icon name="refresh"/></span><span><strong>Overture feed</strong><small>{status?.feed_schedule||"Daily release check"}</small></span><span className="pipeline-state">{status?.feed_enabled?"Enabled":"Disabled"}</span></div><div><span className="pipeline-icon"><BrandMark/></span><span><strong>Automatic publication</strong><small>Eligible candidates are assessed before publication</small></span><span className="pipeline-state">{status?.automatic_publication_enabled?"Enabled":"Disabled"}</span></div><div><span className="pipeline-icon"><Icon name="clock"/></span><span><strong>Last feed check</strong><small>{status?.last_feed_check?`${label(status.last_feed_check.action)} · ${new Date(status.last_feed_check.created_at).toLocaleString("en-GB")}`:"No check recorded"}</small></span></div></div>
     <div className="workflow-actions"><a className="modern-btn soft" href="#jobs">Open Jobs</a></div>
    </section></div></>}
-   {section === "jobs" && <><section className="glass-panel activity-panel directory-jobs">
-     <div className="section-heading"><h2>Laptop workflow</h2><a className="modern-btn soft" href="#activity">View run history</a></div>
+   {section === "jobs" && <section className="glass-panel activity-panel directory-jobs">
+    <div className="section-heading"><h2>Directory jobs</h2><a className="modern-btn soft" href="#activity">View run history</a></div>
+    <div className="history-source" role="group" aria-label="Job execution location">
+     <button type="button" className="modern-btn soft" aria-pressed={!renderJobsSelected}
+      onClick={() => setJobSource("laptop")}>Laptop workflow</button>
+     <button type="button" className="modern-btn soft" aria-pressed={renderJobsSelected}
+      onClick={() => setJobSource("render")}>Run on Render</button>
+    </div>
+    {!renderJobsSelected ?
      <div className="activity-list">
        <article className="activity-row"><span className="activity-icon" aria-hidden="true"><Icon name="refresh"/></span><div className="activity-details"><h3>Import Overture data</h3><small>Check the official England-wide feed and import a new release when one is available.</small></div>
          <button className="modern-btn soft" disabled={!!busy||!status?.feed_enabled} onClick={()=>action("feed","/api/v1/overture/feed/check")}>{busy==="feed"?"Starting…":"Check and import"}</button></article>
@@ -234,22 +243,25 @@ function DirectoryWorkspace() {
          <button className="modern-btn soft" disabled={!!busy||!!enrichment||!status?.price_enrichment_enabled} onClick={()=>action("enrich","/api/v1/overture/process")}>{enrichment?"Enrichment running":busy==="enrich"?"Starting…":"Run enrichment"}</button></article>
        {status?.new_listing_workflow_enabled && <article className="activity-row"><span className="activity-icon" aria-hidden="true"><Icon name="refresh"/></span><div className="activity-details"><h3>Find and prepare new listings</h3><small>Run the configured Overture and council discovery workflow.</small></div><button className="modern-btn soft" disabled={!!busy||(!status?.council_publication_enabled&&(!status?.feed_enabled||!status?.automatic_enrichment_enabled))} onClick={()=>action("prepare","/api/v1/overture/feed/prepare-new")}>{busy==="prepare"?"Starting…":"Find and prepare new listings"}</button></article>}
      </div>
-   </section>
-   <section className="glass-panel activity-panel directory-jobs" aria-labelledby="render-jobs-heading">
-    <div className="section-heading"><div><h2 id="render-jobs-heading">Run on Render</h2>
-     <p>Start an on-demand job using this environment’s directory data. Render charges for the compute while the job runs.</p></div></div>
-    {status?.render_jobs_available ? <form className="history-source" onSubmit={event => {
+    : status?.render_jobs_available ? <form className="activity-row render-job-form" onSubmit={event => {
       event.preventDefault(); void action("render-job","/api/v1/overture/render-jobs",{job:renderJob,scope:renderScope});
     }}>
+     <span className="activity-icon" aria-hidden="true"><Icon name="refresh"/></span>
+     <div className="activity-details">
+      <h3>On-demand directory job</h3>
+      <small>Uses this environment’s directory data. Render charges for compute while the job runs.</small>
+      <div className="render-job-fields">
      <label>Job <select value={renderJob} onChange={event=>setRenderJob(event.target.value as RenderJob)}>
       {Object.entries(renderJobLabels).map(([value,label])=><option key={value} value={value}>{label}</option>)}
      </select></label>
      <label>Scope <select value={renderScope} onChange={event=>setRenderScope(event.target.value as "small"|"england")}>
       <option value="small">Small batch</option><option value="england">England-wide</option>
      </select></label>
-     <button className="modern-btn soft" type="submit" disabled={!!busy}>{busy==="render-job"?"Starting…":"Run on Render"}</button>
-    </form> : <p>On-demand Render jobs are unavailable in this environment.</p>}
-   </section></>}
+      </div>
+     </div>
+     <button className="modern-btn soft" type="submit" disabled={!!busy}>{busy==="render-job"?"Starting…":"Start job"}</button>
+    </form> : <div className="modern-empty">On-demand Render jobs are unavailable in this environment.</div>}
+   </section>}
    {section === "activity" && <section className="glass-panel activity-panel">
     <div className="section-heading"><div>
      <h2>{laptopHistory ? "Laptop processing history" : "Recent activity"}</h2>
@@ -292,8 +304,14 @@ function DirectoryWorkspace() {
      <div className="activity-details">
       <strong>{renderJobLabels[metadata.job_kind as RenderJob] || "Directory job"} <span>· Render #{run.id}</span></strong>
       <ActivityTimestamp run={run}/>
-      <small>{metadata.scope === "small" ? "Small batch" : "England-wide"} · {number(run.records_processed)} checked</small>
-      {Object.entries(steps).map(([step,result])=><small key={step}>{renderJobLabels[step as RenderJob]} · {number(result.checked)} checked
+      <small>{metadata.scope === "small" ? "Small batch" : "England-wide"} · {number(run.records_processed)} checked
+       {steps.publication && metadata.job_kind === "publication" && <>
+        {" · "}<b>{number(steps.publication.outcomes.published)} published</b>
+        {" · "}{number(steps.publication.outcomes.held)} held for review
+        {steps.publication.outcomes.missing > 0 && ` · ${number(steps.publication.outcomes.missing)} missing`}
+       </>}
+      </small>
+      {metadata.job_kind !== "publication" && Object.entries(steps).map(([step,result])=><small key={step}>{renderJobLabels[step as RenderJob]} · {number(result.checked)} checked
        {Object.entries(result.outcomes).map(([outcome,count])=>` · ${number(count)} ${label(outcome).toLowerCase()}`)}</small>)}
       {run.error_message && <small className="row-error">{run.error_message}</small>}
      </div>
