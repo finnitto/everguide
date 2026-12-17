@@ -310,7 +310,7 @@ def service_category_summary(db: Session = Depends(get_db)):
 
 
 @router.get("/publication/preview")
-def preview_publication(after_id: int = 0, limit: int = 100, candidate_ids: str | None = None, db: Session = Depends(get_db)):
+def preview_publication(after_id: int = 0, limit: int = 100, candidate_ids: str | None = None, discover_evidence: bool = False, db: Session = Depends(get_db)):
     """Preview linked drafts without changing candidates or provider records."""
     if not 1 <= limit <= 100 or after_id < 0:
         raise HTTPException(400, "limit must be 1–100 and after_id must be non-negative")
@@ -323,17 +323,20 @@ def preview_publication(after_id: int = 0, limit: int = 100, candidate_ids: str 
         if len(ids) > limit or not all(re.fullmatch(r"[1-9][0-9]{0,8}", item) for item in ids):
             raise HTTPException(400, "Supply up to limit positive candidate IDs.")
         query = query.filter(OvertureCandidate.id.in_(list(map(int, ids))))
+    if discover_evidence and (candidate_ids is None or len(ids) > 5):
+        raise HTTPException(400, "Fresh evidence requires an explicit list of up to five candidates.")
     candidates = query.order_by(OvertureCandidate.id).limit(limit).all()
     postcodes = lookup_postcodes([c.postcode for c in candidates], include_diagnostics=True)
-    items = _publication_decisions(db, candidates, postcodes)
+    items = _publication_decisions(db, candidates, postcodes, discover_evidence=discover_evidence)
     return {"items": items, "checked": len(items),
             "eligible": sum(1 for item in items if item["eligible"]),
             "next_after_id": candidates[-1].id if len(candidates) == limit else None}
 
 
-def _publication_decision(db, candidate, postcodes):
+def _publication_decision(db, candidate, postcodes, *, discover_evidence=False, lock_reattachment=False):
     """Use the same eligibility rules for previews and publication writes."""
-    return _publication_decisions(db, [candidate], postcodes)[0]
+    return _publication_decisions(db, [candidate], postcodes, discover_evidence=discover_evidence,
+                                  lock_reattachment=lock_reattachment)[0]
 
 
 def _website_only_exception(candidate):
@@ -343,7 +346,9 @@ def _website_only_exception(candidate):
             == {"overture_first_party_website_unavailable"})
 
 
-def _publication_decisions(db, candidates, postcodes, *, match_index=None, strict=False):
+def _publication_decisions(db, candidates, postcodes, *, match_index=None, strict=False,
+                           discover_evidence=False, lock_reattachment=False):
+    from app.overture_linked_drafts import discover_linked_branch, reattachment_plan
     from app.overture_service_evidence import SPECIALIST_CLASSES, VENUE_CLASSES, branch_proof_matches, transferred_branch_evidence
 
     transferred_ids = {entity_id for (entity_id,) in db.query(AuditEvent.entity_id).filter(
@@ -366,7 +371,44 @@ def _publication_decisions(db, candidates, postcodes, *, match_index=None, stric
                            or gate.get("source") == "handoff"
                            or (observation and (observation.observed_data or {}).get("handoff") is True))
         known_class = (candidate.assessment or {}).get("service_class")
+        provider = db.get(Provider, candidate.provider_id) if candidate.provider_id else None
+        branch = db.get(Branch, candidate.branch_id) if candidate.branch_id else None
+        private_draft = bool(provider and branch and provider.status == branch.status == "draft"
+                             and branch.provider_id == provider.id)
+        fresh = {}
+        proposal = None
+        discovery_reasons = []
+        if (discover_evidence and transferred and private_draft and not (candidate.assessment or {}).get("duplicate_review")
+                and not transferred_branch_evidence(evidence, row, known_class)):
+            fresh = discover_linked_branch(raw, row, known_class)
+            proposal = fresh.pop("location", None)
+            evidence.update(fresh)
+            if proposal:
+                values = proposal["values"]
+                fields = (candidate.approved_corrections or {}).get("fields") or {}
+                matches = location_duplicate_matches(db, candidate, values=values)
+                from app.overture_tasks import _overture_coordinate_distance_metres
+                distance = _overture_coordinate_distance_metres(_overture_coordinate(raw), _overture_coordinate(values))
+                if any(matches.values()):
+                    discovery_reasons.append("verified_location_duplicate_requires_review")
+                if distance is None or distance > 5000:
+                    discovery_reasons.append("material_verified_location_change_requires_review")
+                if any(key in fields and fields[key]["value"] != value for key, value in values.items()):
+                    discovery_reasons.append("verified_location_conflicts_with_reviewed_correction")
+                if not discovery_reasons:
+                    raw = {**raw, **values}
+                    row = {**row, **values}
+                    new_postcodes = lookup_postcodes([values["postcode"]], include_diagnostics=True)
+                    postcodes = {**postcodes, **new_postcodes}
+                    proposal["source_observation_id"] = candidate.source_observation_id
+                else:
+                    proposal = None
         confirmed_branch = transferred and transferred_branch_evidence(evidence, row, known_class)
+        parent_for_move, move_reason = reattachment_plan(
+            db, candidate, provider, branch, evidence.get("service_branch_evidence")
+            if confirmed_branch and known_class == "funeral_director_candidate" else None,
+            lock=lock_reattachment,
+        )
         duplicate, coordinate_conflict = _overture_identity_collision_flags(db, candidate)
         verified_website = evidence.get("verification_status") == "reachable" and evidence.get("robots_allowed") is True
         existing_conflict, parent = _existing_provider_match(db, row, candidate=candidate, verified_website=verified_website,
@@ -381,6 +423,9 @@ def _publication_decisions(db, candidates, postcodes, *, match_index=None, stric
             location_conflict=coordinate_conflict, existing_provider_conflict=existing_conflict,
         )
         reasons = [r for r in assessment.get("reasons", "").split(";") if r]
+        reasons.extend(discovery_reasons)
+        if move_reason:
+            reasons.append(move_reason)
         location = verified_location(candidate)
         if location:
             matches = location_duplicate_matches(db, candidate, values=location["values"])
@@ -402,7 +447,7 @@ def _publication_decisions(db, candidates, postcodes, *, match_index=None, stric
             matched_council = (service_class in VENUE_CLASSES and municipal.get("status") == "matched"
                                and municipal.get("source") == "council_operated"
                                and municipal.get("site_status") == "operating")
-            if not confirmed_branch and not matched_council:
+            if not confirmed_branch and not matched_council and not proposal:
                 reasons.append("transferred_specialist_service_not_confirmed" if service_class in SPECIALIST_CLASSES
                                else "transferred_venue_address_not_confirmed")
             if service_class in VENUE_CLASSES:
@@ -413,7 +458,7 @@ def _publication_decisions(db, candidates, postcodes, *, match_index=None, stric
             matches = {}
 
         if ((strict or settings.new_listing_workflow_enabled)
-                and service_class in VENUE_CLASSES and not proved_branch
+                and service_class in VENUE_CLASSES and not proved_branch and not proposal
                 and evidence.get("identity_evidence_status") != "matched"
                 and (evidence.get("independent_place_identity") or {}).get("status") != "matched"):
             # A valid nearby postcode does not prove that a burial ground's
@@ -465,11 +510,11 @@ def _publication_decisions(db, candidates, postcodes, *, match_index=None, stric
             reasons.append("candidate_no_longer_eligible_for_publication")
         if candidate.approved_corrections and candidate.last_checked_at is None:
             reasons.append("candidate_correction_requires_reassessment")
-        postcode_key = " ".join(str(candidate.postcode or "").upper().split())
+        postcode_key = " ".join(str(row.get("postcode") if proposal else candidate.postcode or "").upper().split())
         location_reason = postcode_location_reason(raw, postcodes.get(postcode_key))
         if location_reason:
             reasons.append(location_reason)
-        if "".join(str(raw.get("postcode") or "").upper().split()) != "".join(str(candidate.postcode or "").upper().split()):
+        if not proposal and "".join(str(raw.get("postcode") or "").upper().split()) != "".join(str(candidate.postcode or "").upper().split()):
             reasons.append("candidate_source_postcode_mismatch")
         provider = db.get(Provider, candidate.provider_id) if candidate.provider_id else None
         branch = db.get(Branch, candidate.branch_id) if candidate.branch_id else None
@@ -480,7 +525,7 @@ def _publication_decisions(db, candidates, postcodes, *, match_index=None, stric
             reasons.append("linked_draft_missing_or_inconsistent")
         elif provider.status not in {"draft", "published"} or branch.status not in {"draft", "published"}:
             reasons.append("provider_or_branch_not_publishable")
-        if transferred and branch and (location or council_draft_repair(candidate)
+        if transferred and branch and not proposal and (location or council_draft_repair(candidate)
                                        or (candidate.approved_corrections or {}).get("fields")):
             if (normalise_postcode(branch.postcode) != normalise_postcode(row.get("postcode"))
                     or _street_key(branch.address_line_1) != _street_key(row.get("address_line_1"))
@@ -534,7 +579,9 @@ def _publication_decisions(db, candidates, postcodes, *, match_index=None, stric
         items.append({"candidate_id": candidate.id, "name": candidate.candidate_name,
                       "postcode": candidate.postcode, "eligible": not reasons,
                       "reasons": list(dict.fromkeys(reasons)), "handoff": transferred,
-                      "duplicate_matches": matches})
+                      "duplicate_matches": matches,
+                      "discovered_evidence": fresh, "location_proposal": proposal,
+                      "reattach_provider_id": parent_for_move.id if parent_for_move else None})
     return items
 
 

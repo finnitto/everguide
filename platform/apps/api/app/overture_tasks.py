@@ -81,7 +81,30 @@ def publish_overture_drafts(self, run_id: int):
             for candidate in candidates:
                 provider = db.query(Provider).filter_by(id=candidate.provider_id).with_for_update().one_or_none()
                 branch = db.query(Branch).filter_by(id=candidate.branch_id).with_for_update().one_or_none()
-                decision = _publication_decision(db, candidate, postcode_results)
+                decision = _publication_decision(db, candidate, postcode_results, discover_evidence=True,
+                                                 lock_reattachment=True)
+                if decision["eligible"] and branch and provider and branch.status == provider.status == "draft":
+                    from app.overture_linked_drafts import attach_private_branch
+                    if decision["discovered_evidence"]:
+                        candidate.first_party_evidence = {**(candidate.first_party_evidence or {}),
+                                                          **decision["discovered_evidence"]}
+                    proposal = decision["location_proposal"]
+                    if proposal:
+                        corrections = candidate.approved_corrections or {}
+                        candidate.approved_corrections = {**corrections, "revision": corrections.get("revision", 0) + 1,
+                                                          "automatic_location": proposal}
+                        previous = {field: getattr(branch, field) for field in proposal["values"]}
+                        for field, value in proposal["values"].items():
+                            setattr(branch, field, value)
+                        candidate.postcode = branch.postcode
+                        db.add(AuditEvent(entity_type="overture_candidate", entity_id=candidate.id,
+                                          action="linked_draft_location_verified", actor="system:overture_publication",
+                                          detail={**proposal, "previous": previous}))
+                    if decision["reattach_provider_id"]:
+                        parent = db.get(Provider, decision["reattach_provider_id"])
+                        attach_private_branch(db, candidate, provider, branch, parent,
+                                              candidate.first_party_evidence["service_branch_evidence"])
+                        provider = parent
                 if decision["eligible"] and not candidate.provider_id and not candidate.branch_id:
                     row = _normalised_assessment_row(effective_overture_record(candidate))
                     provider, branch, draft_error = _ensure_overture_draft_branch(db, candidate, row, row.get("website"))
