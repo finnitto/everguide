@@ -64,10 +64,7 @@ def reconcile_render_jobs(db):
                 db.commit()
 
 
-def start_render_job(db, payload, reviewer):
-    if not render_jobs_available():
-        raise HTTPException(409, "On-demand Render jobs are not configured in this environment.")
-    reconcile_render_jobs(db)
+def _create_render_run(db, payload, reviewer):
     if db.get_bind().dialect.name == "postgresql":
         db.execute(text("SELECT pg_advisory_xact_lock(196512033)"))
     if db.query(OvertureImportRun.id).filter(OvertureImportRun.status.in_(["queued", "running", "processing", "price_enrichment"]),
@@ -79,6 +76,14 @@ def start_render_job(db, payload, reviewer):
     }})
     db.add(run)
     db.commit()
+    return run
+
+
+def start_render_job(db, payload, reviewer):
+    if not render_jobs_available():
+        raise HTTPException(409, "On-demand Render jobs are not configured in this environment.")
+    reconcile_render_jobs(db)
+    run = _create_render_run(db, payload, reviewer)
     try:
         job = _render_request("", {"startCommand": f"python -m app.render_directory_jobs {run.id}",
                                    "planId": "plan-srv-010" if payload.scope == "england" or payload.job in {"import", "councils", "pipeline"} else "plan-srv-008"})
@@ -229,4 +234,9 @@ def run_from_render(run_id):
 
 
 if __name__ == "__main__":
-    run_from_render(int(sys.argv[1]))
+    if sys.argv[1:] == ["--small-prices"]:
+        with SessionLocal() as db:
+            run_id = _create_render_run(db, RenderJobInput(job="prices"), "operator:render-smoke").id
+        run_from_render(run_id)
+    else:
+        run_from_render(int(sys.argv[1]))
