@@ -304,40 +304,106 @@ def _matching_price_permission(db, provider, candidate, evidence, price):
     return None
 
 
-def _insert_transferred_prices(db, provider, branch, candidate, prices, evidence):
+def _current_price(price, now):
+    return all(value is None or (value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value) >= now
+               for value in (price.expires_at, price.effective_to))
+
+
+def _transferred_price_values(provider, branch, candidate, price, permission, approval):
     from app.pricing_enrichment import _option_group_id
 
+    values = price.model_dump(exclude={"approval", "permission"})
+    raw_provenance = values["evidence_payload"].get("provenance")
+    provenance = dict(raw_provenance) if isinstance(raw_provenance, dict) else {}
+    verification = "verified" if approval and approval.status == "approved" else (
+        "automatically_checked" if approval else "unverified")
+    labels = {"verified": "Reviewed against the source", "automatically_checked": "Automatically checked",
+              "unverified": "Awaiting price review"}
+    provenance.update(overture_candidate_id=candidate.id, source_permission_id=permission.id if permission else None,
+                      verification_status=verification, label=labels[verification])
+    values["evidence_payload"] = {**values["evidence_payload"], "provenance": provenance,
+                                  "handoff_permission_held": permission is None}
+    values["applicability"] = {**values["applicability"], "overture_candidate_id": candidate.id}
+    if price.option_group_name:
+        values["option_group_id"] = _option_group_id(provider.id, branch.id, price.option_group_name)
+    return {**values, "source_permission_id": permission.id if permission else None,
+            "review_status": approval.status if approval else "pending",
+            "reviewed_by": approval.reviewed_by if approval else None,
+            "reviewed_at": approval.reviewed_at if approval else None,
+            "review_notes": approval.review_notes if approval else None}
+
+
+def _insert_transferred_prices(db, provider, branch, candidate, prices, evidence):
     now = datetime.now(timezone.utc)
     counts = {"price_count": 0, "prices_approved": 0, "prices_pending": 0, "prices_permission_held": 0}
     for price in prices:
         permission = _matching_price_permission(db, provider, candidate, evidence, price)
-        current = all(value is None or (value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value) >= now
-                      for value in (price.expires_at, price.effective_to))
-        approval = price.approval if permission and current else None
-        values = price.model_dump(exclude={"approval", "permission"})
-        raw_provenance = values["evidence_payload"].get("provenance")
-        provenance = dict(raw_provenance) if isinstance(raw_provenance, dict) else {}
-        verification = "verified" if approval and approval.status == "approved" else (
-            "automatically_checked" if approval else "unverified")
-        labels = {"verified": "Reviewed against the source", "automatically_checked": "Automatically checked",
-                  "unverified": "Awaiting price review"}
-        provenance.update(overture_candidate_id=candidate.id, source_permission_id=permission.id if permission else None,
-                          verification_status=verification, label=labels[verification])
-        values["evidence_payload"] = {**values["evidence_payload"], "provenance": provenance,
-                                      "handoff_permission_held": permission is None}
-        values["applicability"] = {**values["applicability"], "overture_candidate_id": candidate.id}
-        if price.option_group_name:
-            values["option_group_id"] = _option_group_id(provider.id, branch.id, price.option_group_name)
-        db.add(PricingEvidence(provider_id=provider.id, branch_id=branch.id, **values,
-            source_permission_id=permission.id if permission else None,
-            review_status=approval.status if approval else "pending",
-            reviewed_by=approval.reviewed_by if approval else None, reviewed_at=approval.reviewed_at if approval else None,
-            review_notes=approval.review_notes if approval else None))
+        approval = price.approval if permission and _current_price(price, now) else None
+        values = _transferred_price_values(provider, branch, candidate, price, permission, approval)
+        db.add(PricingEvidence(provider_id=provider.id, branch_id=branch.id, **values))
         counts["price_count"] += 1
         counts["prices_approved" if approval else "prices_pending"] += 1
         if not permission:
             counts["prices_permission_held"] += 1
     return counts
+
+
+def _price_line_key(price):
+    raw = (price.evidence_payload or {}).get("provenance")
+    provenance = raw if isinstance(raw, dict) else {}
+    return (
+        price.source_url, price.evidence_sha256, price.service_name, price.service_category,
+        price.fee_type, price.price_basis, price.currency, price.amount, price.amount_upper, price.option_group_name,
+        price.evidence_excerpt, str(provenance.get("source_page_number")),
+        location_fingerprint(price.includes or []), location_fingerprint(price.excludes or []),
+    )
+
+
+def transfer_approved_prices(db, candidate, provider, branch, prices, *, reviewer):
+    """Promote exact pending evidence or insert a new permission-matched approved line."""
+    from collections import Counter
+
+    existing = db.query(PricingEvidence).filter_by(provider_id=provider.id, branch_id=branch.id).with_for_update().all()
+    matches = {}
+    for row in existing:
+        matches.setdefault(_price_line_key(row), []).append(row)
+    counts = Counter()
+    evidence = candidate.first_party_evidence or {}
+    now = datetime.now(timezone.utc)
+    for price in prices:
+        key = _price_line_key(price)
+        siblings = matches.get(key, [])
+        if any(row.review_status in {"approved", "auto_approved"} for row in siblings):
+            counts["already_approved"] += 1
+            continue
+        if len(siblings) > 1 or any(row.review_status != "pending"
+                                   or (row.evidence_payload or {}).get("superseded_by_price_id") for row in siblings):
+            counts["existing_evidence_held"] += 1
+            continue
+        if not price.approval or not _current_price(price, now):
+            counts["approval_or_expiry_held"] += 1
+            continue
+        permission = _matching_price_permission(db, provider, candidate, evidence, price)
+        if not permission:
+            counts["permission_held"] += 1
+            continue
+        values = _transferred_price_values(provider, branch, candidate, price, permission, price.approval)
+        if siblings:
+            row = siblings[0]
+            for name, value in values.items():
+                setattr(row, name, value)
+            counts["approved_existing"] += 1
+        else:
+            row = PricingEvidence(provider_id=provider.id, branch_id=branch.id, **values)
+            db.add(row)
+            matches[key] = [row]
+            counts["inserted_approved"] += 1
+        db.flush()
+        db.add(AuditEvent(entity_type="pricing_evidence", entity_id=row.id, action="laptop_price_approval_transferred",
+                          actor=reviewer, detail={"candidate_id": candidate.id, "branch_id": branch.id,
+                          "reviewed_by": price.approval.reviewed_by, "review_status": price.approval.status,
+                          "source_permission_id": permission.id, "source_sha256": price.evidence_sha256}))
+    return dict(counts)
 
 
 def insert_prepared_draft(db, payload: PreparedListing, *, reviewer: str) -> dict:

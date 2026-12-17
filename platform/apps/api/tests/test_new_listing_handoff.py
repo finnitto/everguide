@@ -448,3 +448,43 @@ def test_verified_overture_jsonl_publishes_and_retains_matched_price_approvals(d
     assert rows[0].includes == ["Transport"] and rows[0].reviewed_by == "laptop-reviewer"
     assert rows[1].source_permission_id is None
     assert [row["service_name"] for row in providers._public_price_rows(db, branch.provider, branch)] == ["Unattended funeral"]
+
+
+def test_backfill_approves_existing_price_without_creating_duplicate(db, monkeypatch):
+    from app.config import settings
+    from app.overture_publication import publish_eligible_draft
+    from app.pricing_enrichment import OVERTURE_VERIFIED_PERMISSION_BASIS
+    from app.routers import overture, providers
+
+    monkeypatch.setattr(settings, "new_listing_handoff_enabled", True)
+    price = {"service_category": "unattended_funeral", "service_name": "Unattended funeral",
+             "fee_type": "package", "amount": "1200", "amount_upper": "1500", "includes": ["Transport"],
+             "source_name": "Price list", "source_url": "https://example.test/prices",
+             "source_rights_basis": "First party", "source_retrieved_at": "2026-12-15T12:00:00Z",
+             "evidence_sha256": "a" * 64, "evidence_excerpt": "Unattended funeral from £1200"}
+    data = prepared().model_dump()
+    data["prices"] = [price]
+    payload = PreparedListing.model_validate(data)
+    result = insert_prepared_draft(db, payload, reviewer="transfer-reviewer")
+    candidate = db.get(OvertureCandidate, result["candidate_id"])
+    branch = db.get(Branch, candidate.branch_id)
+    assert publish_eligible_draft(db, candidate, branch.provider, branch, [], enabled=True)
+    db.commit()
+    original = db.query(PricingEvidence).one()
+    assert original.review_status == "pending"
+    row = {**price, "permission": {"source_url": "https://example.test", "source_domain": "example.test",
+                                    "permission_basis": OVERTURE_VERIFIED_PERMISSION_BASIS,
+                                    "approved_by": "system:overture_verified_website"},
+           "approval": {"status": "auto_approved", "reviewed_by": "laptop",
+                        "reviewed_at": "2026-12-15T13:00:00Z"}}
+    mismatch = {**row, "source_url": "https://other.test/prices"}
+    batch = overture.ApprovedPriceHandoff(candidate_id=candidate.id, gers_id=candidate.gers_id,
+        source_release=candidate.source_release, prices=[row, mismatch])
+    first = overture.receive_approved_price_handoff(batch, "transfer-reviewer", db)
+    second = overture.receive_approved_price_handoff(batch, "transfer-reviewer", db)
+    assert first["counts"] == {"approved_existing": 1, "permission_held": 1}
+    assert second["counts"] == {"already_approved": 1, "permission_held": 1}
+    assert db.query(PricingEvidence).one().id == original.id
+    visible, = providers._public_price_rows(db, branch.provider, branch)
+    assert visible["verification_status"] == "automatically_checked"
+    assert visible["includes"] == ["Transport"] and visible["amount_upper"] == "1500.00"

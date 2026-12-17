@@ -6,6 +6,7 @@ from io import StringIO
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, StringConstraints
 from typing import Annotated, Literal
 from uuid import UUID
+from urllib.parse import urlsplit
 from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import Response
 from sqlalchemy import func, distinct, text, or_, and_, exists, not_, String, cast
@@ -37,7 +38,7 @@ from app.overture_feed import poll_latest_overture_release
 from app.identity_review_auth import require_identity_reviewer
 from app.service_categories import pilot_category_name_supported, OVERTURE_RELATED_TAXONOMIES
 from app.council_venues import COUNCIL_VENUE_SOURCE, VENUE_TYPES
-from app.new_listing_handoff import PreparedCouncilVenue, PreparedListing, PublicationPostcode, insert_council_draft, insert_prepared_draft, _lock_destination_for_insert
+from app.new_listing_handoff import PreparedCouncilVenue, PreparedListing, PriceTransfer, PublicationPostcode, insert_council_draft, insert_prepared_draft, _lock_destination_for_insert, transfer_approved_prices
 
 from app.handoff_run_history import LaptopRun, RUN_HISTORY_ACTION, import_laptop_runs
 
@@ -191,6 +192,40 @@ def receive_new_listing_draft(payload: PreparedListing | PreparedCouncilVenue,
     except Exception:
         db.rollback()
         raise
+
+
+class ApprovedPriceHandoff(BaseModel):
+    candidate_id: int = Field(gt=0)
+    gers_id: str = Field(min_length=1, max_length=80)
+    source_release: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}\.\d+$")
+    prices: list[PriceTransfer] = Field(min_length=1, max_length=500)
+
+
+@router.post("/handoff/approved-prices")
+def receive_approved_price_handoff(payload: ApprovedPriceHandoff, reviewer: str = Depends(require_identity_reviewer),
+                                   db: Session = Depends(get_db)):
+    if not settings.new_listing_handoff_enabled:
+        raise HTTPException(409, "The listing handoff is disabled.")
+    candidate = db.query(OvertureCandidate).filter_by(id=payload.candidate_id, gers_id=payload.gers_id,
+        source_release=payload.source_release, outcome="auto_approved_published").with_for_update().one_or_none()
+    if not candidate or not candidate.provider_id or not candidate.branch_id:
+        raise HTTPException(409, "The transfer does not match a published Overture candidate.")
+    handed_off = db.query(AuditEvent.id).filter_by(entity_type="overture_candidate", entity_id=candidate.id,
+                                                action="new_listing_handoff_imported").first()
+    provider = db.query(Provider).filter_by(id=candidate.provider_id, status="published").with_for_update().one_or_none()
+    branch = db.query(Branch).filter_by(id=candidate.branch_id, provider_id=candidate.provider_id,
+                                      status="published").with_for_update().one_or_none()
+    if not handed_off or not provider or not branch:
+        raise HTTPException(409, "The transfer does not match a published handoff branch.")
+    for price in payload.prices:
+        source = urlsplit(price.source_url)
+        if (not price.approval or not price.permission or source.scheme != "https" or not source.hostname
+                or source.username or source.password or
+                (price.amount_upper is not None and price.amount_upper < price.amount)):
+            raise HTTPException(422, "Every price must carry a valid review and source permission.")
+    counts = transfer_approved_prices(db, candidate, provider, branch, payload.prices, reviewer=reviewer)
+    db.commit()
+    return {"candidate_id": candidate.id, "branch_id": branch.id, "counts": counts}
 
 
 @router.post("/handoff/run-history")

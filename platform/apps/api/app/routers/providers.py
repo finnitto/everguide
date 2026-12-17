@@ -326,6 +326,7 @@ def _public_price_rows(db: Session, provider: Provider, branch: Branch) -> list[
             or_(PricingEvidence.effective_to.is_(None), PricingEvidence.effective_to >= now),
         )
         .order_by(
+            case((PricingEvidence.review_status.in_(("approved", "auto_approved")), 0), else_=1),
             case((PricingEvidence.fee_type == "package", 0), else_=1),
             case((PricingEvidence.service_category.in_(("attended_funeral", "unattended_funeral",
                                                          "unattended_cremation", "unattended_burial")), 0), else_=1),
