@@ -52,15 +52,16 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.12
+      # Workflow links resolve against deployed staging resource names.
       - key: DATABASE_URL
-        fromDatabase: { name: waylanta-db, property: connectionString }
+        fromDatabase: { name: waylanta-db-47mt, property: connectionString }
       - key: REDIS_URL
-        fromService: { type: keyvalue, name: waylanta-queue, property: connectionString }
+        fromService: { type: keyvalue, name: waylanta-queue-47mt, property: connectionString }
       - key: CELERY_BROKER_URL
-        fromService: { type: keyvalue, name: waylanta-queue, property: connectionString }
+        fromService: { type: keyvalue, name: waylanta-queue-47mt, property: connectionString }
       - key: CELERY_RESULT_BACKEND
-        fromService: { type: keyvalue, name: waylanta-queue, property: connectionString }
-      - fromGroup: waylanta-job-settings
+        fromService: { type: keyvalue, name: waylanta-queue-47mt, property: connectionString }
+      - fromGroup: waylanta-job-settings-47mt
 
   - type: web
     runtime: docker
