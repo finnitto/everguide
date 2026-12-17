@@ -97,7 +97,8 @@ def publish_overture_drafts(self, run_id: int):
                 last_assessed = _timestamp(candidate.last_checked_at)
                 attempts = 0 if previous_checked and last_assessed and last_assessed > previous_checked else int(previous_gate.get("attempt_count") or 0)
                 assessment["outcome"] = candidate.outcome
-                assessment["publication_gate"] = {"status": key, "reasons": decision["reasons"], "run_id": run_id, "checked_at": _now().isoformat(), "attempt_count": attempts + 1}
+                assessment["publication_gate"] = {"status": key, "reasons": decision["reasons"], "run_id": run_id, "checked_at": _now().isoformat(), "attempt_count": attempts + 1,
+                                                  **({"source": "handoff"} if decision.get("handoff") else {})}
                 candidate.assessment = assessment
             outcomes["missing"] = int(outcomes.get("missing", 0)) + len(batch) - len(candidates)
             run.records_processed = offset + len(batch)
@@ -560,7 +561,7 @@ class PublicationMatchIndex:
 
 
 def _existing_provider_match(db, row, candidate=None, *, verified_website=False, verified_location=False, evidence=None,
-                             match_index=None, strict=False):
+                             match_index=None, strict=False, verified_distinct_branch=False):
     """Return (conflict, safe_parent_provider) without merging or overwriting."""
     name_key = normalise_identity_name(row.get("name"))
     postcode_key = normalise_postcode(row.get("postcode"))
@@ -626,11 +627,11 @@ def _existing_provider_match(db, row, candidate=None, *, verified_website=False,
         same_brand = bool(candidate_brand and provider_brand and candidate_brand == provider_brand)
         same_domain = bool(domain and pdomain and (domain == pdomain or domain.endswith("." + pdomain) or pdomain.endswith("." + domain)))
         if same_domain and (same_name or same_brand):
-            if resolution and (candidate is None or candidate.provider_id != provider.id):
+            if resolution and not verified_distinct_branch and (candidate is None or candidate.provider_id != provider.id):
                 # Confirming this address does not establish that an existing
                 # listing on the same operator site is a separate active branch.
                 return True, None
-            if (strict or settings.new_listing_workflow_enabled) and (candidate is None or candidate.provider_id != provider.id):
+            if (strict or settings.new_listing_workflow_enabled or verified_distinct_branch) and (candidate is None or candidate.provider_id != provider.id):
                 # A known brand can have different branches. Hold same or
                 # unknown locations; a distinct postcode may become a new,
                 # separate provider record without changing the existing one.
@@ -641,7 +642,7 @@ def _existing_provider_match(db, row, candidate=None, *, verified_website=False,
                             for branch in provider.branches)):
                     return True, None
                 path_key = re.sub(r"[^A-Z0-9]", "", urllib.parse.unquote(urllib.parse.urlsplit(website).path).upper())
-                if not verified_website or (postcode_key not in path_key and not verified_location):
+                if not verified_distinct_branch and (not verified_website or (postcode_key not in path_key and not verified_location)):
                     return True, None
                 continue
             # Same provider identity and official domain: a distinct verified

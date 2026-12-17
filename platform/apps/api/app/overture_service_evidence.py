@@ -4,7 +4,7 @@ import re
 
 from app.candidate_quality import is_valid_uk_postcode, normalise_identity_name, normalise_postcode, normalise_text
 
-VENUE_CLASSES = frozenset({"cemetery", "crematorium"})
+VENUE_CLASSES = frozenset({"cemetery", "crematorium", "woodland_burial"})
 SPECIALIST_CLASSES = frozenset({"direct_cremation_provider", "repatriation_specialist"})
 SERVICE_SIGNALS = {
     "direct_cremation_provider": re.compile(r"\b(?:direct|unattended) cremations?\b", re.I),
@@ -72,3 +72,20 @@ def branch_proof_matches(proof, row, category):
                 and proof.get("name") == _service_name(row.get("name"), category)
                 and proof.get("postcode") == normalise_postcode(row.get("postcode"))
                 and proof.get("street") == _street(row.get("address_line_1")))
+
+
+def transferred_branch_evidence(evidence, row, category):
+    """Validate persisted first-party branch facts on the destination."""
+    if evidence.get("conflicting_identity_or_branch_evidence"):
+        return False
+    proof = evidence.get("service_branch_evidence")
+    if branch_proof_matches(proof, row, category):
+        return True
+    if category != "funeral_director_candidate" or evidence.get("identity_evidence_status") != "matched":
+        return False
+    extracted = evidence.get("extracted_identity_evidence") or {}
+    return bool(evidence.get("verification_status") == "reachable" and evidence.get("robots_allowed") is True
+                and evidence.get("content_sha256") and evidence.get("website_url")
+                and _service_name(extracted.get("name"), category) == _service_name(row.get("name"), category)
+                and normalise_postcode(extracted.get("postcode")) == normalise_postcode(row.get("postcode"))
+                and _street(extracted.get("street")) and _street(extracted.get("street")) == _street(row.get("address_line_1")))

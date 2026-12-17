@@ -492,7 +492,7 @@ def insert_prepared_draft(db, payload: PreparedListing, *, reviewer: str) -> dic
     observation = SourceObservation(provider_id=provider.id, branch_id=branch.id,
         source_type="overture_places", source_name="Overture Places",
         source_url="https://docs.overturemaps.org/guides/places/",
-        observed_data={"gers_id": raw["gers_id"], "source_release": payload.source_release,
+        observed_data={"gers_id": raw["gers_id"], "source_release": payload.source_release, "handoff": True,
                        "sources": raw.get("sources_json") or [], "record": payload.record,
                        **({"transferred_corrections": corrections} if corrections else {})}, review_status="pending")
     db.add(observation); db.flush()
@@ -506,7 +506,7 @@ def insert_prepared_draft(db, payload: PreparedListing, *, reviewer: str) -> dic
         candidate_name=name, postcode=branch.postcode, status="enrichment_approved", outcome="enrichment_approved",
         raw_data=payload.record, approved_corrections=corrections, first_party_evidence=evidence,
         assessment={"outcome": "enrichment_approved", "service_class": service_class,
-                    "publication_gate": {"reason": "awaiting_publication_check"}},
+                    "publication_gate": {"status": "pending", "reason": "awaiting_publication_check", "source": "handoff"}},
         source_observation_id=observation.id, provider_id=provider.id, branch_id=branch.id,
         last_checked_at=datetime.now(timezone.utc))
     db.add(candidate); db.flush()

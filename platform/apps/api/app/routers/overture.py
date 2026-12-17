@@ -310,15 +310,22 @@ def service_category_summary(db: Session = Depends(get_db)):
 
 
 @router.get("/publication/preview")
-def preview_publication(after_id: int = 0, limit: int = 100, db: Session = Depends(get_db)):
+def preview_publication(after_id: int = 0, limit: int = 100, candidate_ids: str | None = None, db: Session = Depends(get_db)):
     """Preview linked drafts without changing candidates or provider records."""
     if not 1 <= limit <= 100 or after_id < 0:
         raise HTTPException(400, "limit must be 1–100 and after_id must be non-negative")
-    candidates = (db.query(OvertureCandidate)
-        .filter(OvertureCandidate.id > after_id, OvertureCandidate.outcome.in_(["enrichment_approved", "exception_review"]))
-        .order_by(OvertureCandidate.id).limit(limit).all())
-    postcodes = lookup_postcodes([c.postcode for c in candidates])
-    items = [_publication_decision(db, candidate, postcodes) for candidate in candidates]
+    query = db.query(OvertureCandidate).filter(
+        OvertureCandidate.id > after_id,
+        OvertureCandidate.outcome.in_(["enrichment_approved", "exception_review"]),
+    )
+    if candidate_ids is not None:
+        ids = candidate_ids.split(",")
+        if len(ids) > limit or not all(re.fullmatch(r"[1-9][0-9]{0,8}", item) for item in ids):
+            raise HTTPException(400, "Supply up to limit positive candidate IDs.")
+        query = query.filter(OvertureCandidate.id.in_(list(map(int, ids))))
+    candidates = query.order_by(OvertureCandidate.id).limit(limit).all()
+    postcodes = lookup_postcodes([c.postcode for c in candidates], include_diagnostics=True)
+    items = _publication_decisions(db, candidates, postcodes)
     return {"items": items, "checked": len(items),
             "eligible": sum(1 for item in items if item["eligible"]),
             "next_after_id": candidates[-1].id if len(candidates) == limit else None}
@@ -337,8 +344,13 @@ def _website_only_exception(candidate):
 
 
 def _publication_decisions(db, candidates, postcodes, *, match_index=None, strict=False):
-    from app.overture_service_evidence import SPECIALIST_CLASSES, VENUE_CLASSES, branch_proof_matches
+    from app.overture_service_evidence import SPECIALIST_CLASSES, VENUE_CLASSES, branch_proof_matches, transferred_branch_evidence
 
+    transferred_ids = {entity_id for (entity_id,) in db.query(AuditEvent.entity_id).filter(
+        AuditEvent.entity_type == "overture_candidate",
+        AuditEvent.action == "new_listing_handoff_imported",
+        AuditEvent.entity_id.in_([candidate.id for candidate in candidates]),
+    )}
     items = []
     for candidate in candidates:
         raw = effective_overture_record(candidate)
@@ -348,10 +360,18 @@ def _publication_decisions(db, candidates, postcodes, *, match_index=None, stric
         evidence = dict(candidate.first_party_evidence or {})
         scope = str(raw.get("geography_scope") or "thurrock").lower()
         point = evidence.get("point_in_scope")
+        observation = db.get(SourceObservation, candidate.source_observation_id) if candidate.source_observation_id else None
+        gate = (candidate.assessment or {}).get("publication_gate") or {}
+        transferred = bool(candidate.id in transferred_ids or gate.get("reason") == "awaiting_publication_check"
+                           or gate.get("source") == "handoff"
+                           or (observation and (observation.observed_data or {}).get("handoff") is True))
+        known_class = (candidate.assessment or {}).get("service_class")
+        confirmed_branch = transferred and transferred_branch_evidence(evidence, row, known_class)
         duplicate, coordinate_conflict = _overture_identity_collision_flags(db, candidate)
         verified_website = evidence.get("verification_status") == "reachable" and evidence.get("robots_allowed") is True
         existing_conflict, parent = _existing_provider_match(db, row, candidate=candidate, verified_website=verified_website,
-            verified_location=evidence.get("identity_evidence_status") == "matched", match_index=match_index, strict=strict)
+            verified_location=evidence.get("identity_evidence_status") == "matched", match_index=match_index, strict=strict,
+            verified_distinct_branch=confirmed_branch and known_class == "funeral_director_candidate")
         assessment = assess_overture_candidate(
             row, first_party_evidence=evidence,
             point_in_england=point if scope == "england" else None,
@@ -373,8 +393,25 @@ def _publication_decisions(db, candidates, postcodes, *, match_index=None, stric
         if not _core_overture_candidate(candidate):
             reasons.append("registration_only_service")
         service_class = assessment.get("service_class")
+        confirmed_branch = confirmed_branch and known_class == service_class
         proof = evidence.get("service_branch_evidence")
         proved_branch = branch_proof_matches(proof, row, service_class)
+        matches = {}
+        if transferred and service_class in VENUE_CLASSES | SPECIALIST_CLASSES:
+            municipal = evidence.get("independent_place_identity") or {}
+            matched_council = (service_class in VENUE_CLASSES and municipal.get("status") == "matched"
+                               and municipal.get("source") == "council_operated"
+                               and municipal.get("site_status") == "operating")
+            if not confirmed_branch and not matched_council:
+                reasons.append("transferred_specialist_service_not_confirmed" if service_class in SPECIALIST_CLASSES
+                               else "transferred_venue_address_not_confirmed")
+            if service_class in VENUE_CLASSES:
+                matches = location_duplicate_matches(db, candidate, values=row)
+                if any(matches.values()):
+                    reasons.append("verified_location_duplicate_requires_review")
+        else:
+            matches = {}
+
         if ((strict or settings.new_listing_workflow_enabled)
                 and service_class in VENUE_CLASSES and not proved_branch
                 and evidence.get("identity_evidence_status") != "matched"
@@ -443,17 +480,25 @@ def _publication_decisions(db, candidates, postcodes, *, match_index=None, stric
             reasons.append("linked_draft_missing_or_inconsistent")
         elif provider.status not in {"draft", "published"} or branch.status not in {"draft", "published"}:
             reasons.append("provider_or_branch_not_publishable")
-        if proved_branch:
+        if transferred and branch and (location or council_draft_repair(candidate)
+                                       or (candidate.approved_corrections or {}).get("fields")):
+            if (normalise_postcode(branch.postcode) != normalise_postcode(row.get("postcode"))
+                    or _street_key(branch.address_line_1) != _street_key(row.get("address_line_1"))
+                    or _overture_coordinate(raw) != _overture_coordinate(
+                        {"latitude": branch.latitude, "longitude": branch.longitude})):
+                reasons.append("verified_address_or_point_differs_from_draft")
+        if proved_branch or confirmed_branch:
             if postcode_location_reason(raw, postcodes.get(postcode_key), max_distance_km=0.5):
                 reasons.append("first_party_branch_point_not_confirmed")
             if branch:
                 branch_row = {**row, "postcode": branch.postcode, "address_line_1": branch.address_line_1}
-                if (not branch_proof_matches(proof, branch_row, service_class)
+                if (not (branch_proof_matches(proof, branch_row, service_class)
+                         or (transferred and transferred_branch_evidence(evidence, branch_row, service_class)))
                         or postcode_location_reason({"postcode": branch.postcode, "latitude": branch.latitude,
                                                      "longitude": branch.longitude},
                                                     postcodes.get(postcode_key), max_distance_km=0.5)):
                     reasons.append("linked_draft_location_not_confirmed")
-            host = website_domain(proof["source_url"])
+            host = website_domain((proof or {}).get("source_url") or evidence.get("website_url"))
             if not host or any(domain and domain != host for domain in map(website_domain, (
                 row.get("website"), getattr(provider, "website", None), getattr(branch, "website", None)
             ))):
@@ -488,7 +533,8 @@ def _publication_decisions(db, candidates, postcodes, *, match_index=None, stric
                 reasons.append("verified_location_duplicate_requires_review")
         items.append({"candidate_id": candidate.id, "name": candidate.candidate_name,
                       "postcode": candidate.postcode, "eligible": not reasons,
-                      "reasons": list(dict.fromkeys(reasons))})
+                      "reasons": list(dict.fromkeys(reasons)), "handoff": transferred,
+                      "duplicate_matches": matches})
     return items
 
 
@@ -679,7 +725,7 @@ def apply_handoff_publication(run_id: int, payload: HandoffPublicationBatch, db:
         if private:
             assessment["outcome"] = candidate.outcome
             assessment["publication_gate"] = {"status": status, "reasons": reasons, "run_id": run.id,
-                                              "checked_at": now.isoformat(), "attempt_count": 1}
+                                              "checked_at": now.isoformat(), "attempt_count": 1, "source": "handoff"}
             candidate.assessment = assessment
         outcomes[status] += 1
         results.append({"candidate_id": candidate.id, "branch_id": candidate.branch_id, "status": status,
@@ -1567,7 +1613,11 @@ def list_overture_candidates(outcome: str | None = None, limit: int = 100, offse
                 price_status = OvertureCandidate.first_party_evidence['pricing_enrichment']['status'].as_string()
                 query = query.filter(published_listing, or_(OvertureCandidate.outcome.in_(['exception_review', 'awaiting_enrichment']), price_status.in_(['failed', 'blocked', 'review_required'])))
             else:
-                query = query.filter(not_(published_listing), or_(publication_held, OvertureCandidate.outcome.in_(['exception_review', 'awaiting_enrichment'])))
+                query = query.filter(not_(published_listing), or_(
+                    publication_held,
+                    OvertureCandidate.assessment["publication_gate"]["reason"].as_string() == "awaiting_publication_check",
+                    OvertureCandidate.outcome.in_(["exception_review", "awaiting_enrichment"]),
+                ))
     if q and q.strip():
         term = f"%{q.strip()}%"
         query = query.filter(or_(OvertureCandidate.candidate_name.ilike(term), OvertureCandidate.postcode.ilike(term),
