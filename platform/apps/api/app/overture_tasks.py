@@ -19,7 +19,7 @@ import urllib.parse
 import urllib.request
 from http.client import IncompleteRead
 from pathlib import Path
-from collections import Counter
+from collections import Counter, defaultdict
 from difflib import SequenceMatcher
 from datetime import datetime, timezone, timedelta
 
@@ -531,7 +531,36 @@ def _uses_related_classification(candidate):
     return bool(source_run and ((source_run.outcomes or {}).get("_meta") or {}).get("ingestion_method") == "thurrock_related_pilot")
 
 
-def _existing_provider_match(db, row, candidate=None, *, verified_website=False, verified_location=False, evidence=None):
+def _provider_identity_key(value):
+    generic = {"and", "the", "funeral", "director", "directors", "service", "services",
+               "undertaker", "undertakers", "limited", "ltd"}
+    return "".join(token for token in re.findall(r"[a-z0-9]+", str(value or "").lower()) if token not in generic)
+
+
+class PublicationMatchIndex:
+    """Index only the provider and branch keys used by the live duplicate rules."""
+
+    def __init__(self, db):
+        self.names = defaultdict(list)
+        self.brands = defaultdict(list)
+        self.phones = defaultdict(list)
+        for provider in db.query(Provider):
+            self.names[normalise_identity_name(provider.trading_name)].append(provider)
+            self.brands[_provider_identity_key(provider.trading_name)].append(provider)
+        for branch, provider_type in db.query(Branch, Provider.provider_type).join(Provider):
+            self.phones[(normalise_postcode(branch.postcode), normalise_phone(branch.telephone))].append((branch, provider_type))
+
+    def providers(self, name, brand, provider_type):
+        matches = {}
+        for key, index in ((name, self.names), (brand, self.brands)):
+            if key:
+                matches.update((provider.id, provider) for provider in index.get(key, ())
+                               if not provider_type or provider.provider_type == provider_type)
+        return matches.values()
+
+
+def _existing_provider_match(db, row, candidate=None, *, verified_website=False, verified_location=False, evidence=None,
+                             match_index=None, strict=False):
     """Return (conflict, safe_parent_provider) without merging or overwriting."""
     name_key = normalise_identity_name(row.get("name"))
     postcode_key = normalise_postcode(row.get("postcode"))
@@ -580,30 +609,20 @@ def _existing_provider_match(db, row, candidate=None, *, verified_website=False,
                         or (town and branch.town_city.lower() == town)
                         or (distance is not None and distance <= 250)):
                     return True, None
-    providers = db.query(Provider)
-    if provider_type:
-        providers = providers.filter(Provider.provider_type == provider_type)
+    candidate_brand = _provider_identity_key(row.get("name"))
+    if match_index is None:
+        providers = db.query(Provider)
+        if provider_type:
+            providers = providers.filter(Provider.provider_type == provider_type)
+    else:
+        providers = match_index.providers(name_key, candidate_brand, provider_type)
     parent_provider = None
-    for provider in providers.all():
+    for provider in providers:
         provider_name_key = normalise_identity_name(provider.trading_name)
         purl = _https_website(provider.website) or ""
         pdomain = (urllib.parse.urlsplit(purl).hostname or "").lower().removeprefix("www.")
-        # Funeral-sector names often add or omit generic descriptors (for
-        # example, "Fenix Funeral" / "Fenix Funeral Services"). Only use this
-        # canonical form together with the same first-party domain to identify
-        # a shared provider. A shared host alone is not a conflict: larger
-        # groups (such as Dignity) host distinct funeral-home brands.
-        def provider_identity_key(value):
-            generic_tokens = {
-                "and", "the", "funeral", "director", "directors", "service",
-                "services", "undertaker", "undertakers", "limited", "ltd",
-            }
-            tokens = re.findall(r"[a-z0-9]+", str(value or "").lower())
-            return "".join(token for token in tokens if token not in generic_tokens)
-
         same_name = bool(name_key and provider_name_key == name_key)
-        candidate_brand = provider_identity_key(row.get("name"))
-        provider_brand = provider_identity_key(provider.trading_name)
+        provider_brand = _provider_identity_key(provider.trading_name)
         same_brand = bool(candidate_brand and provider_brand and candidate_brand == provider_brand)
         same_domain = bool(domain and pdomain and (domain == pdomain or domain.endswith("." + pdomain) or pdomain.endswith("." + domain)))
         if same_domain and (same_name or same_brand):
@@ -611,7 +630,7 @@ def _existing_provider_match(db, row, candidate=None, *, verified_website=False,
                 # Confirming this address does not establish that an existing
                 # listing on the same operator site is a separate active branch.
                 return True, None
-            if settings.new_listing_workflow_enabled and (candidate is None or candidate.provider_id != provider.id):
+            if (strict or settings.new_listing_workflow_enabled) and (candidate is None or candidate.provider_id != provider.id):
                 # A known brand can have different branches. Hold same or
                 # unknown locations; a distinct postcode may become a new,
                 # separate provider record without changing the existing one.
@@ -644,6 +663,14 @@ def _existing_provider_match(db, row, candidate=None, *, verified_website=False,
             # Exact name with an unrelated official domain is an identity
             # collision that needs review before linking.
             return True, None
+    if not phone_key or not postcode_key:
+        return False, parent_provider
+    if match_index is not None:
+        for branch, kind in match_index.phones.get((postcode_key, phone_key), ()):
+            if ((not provider_type or kind == provider_type)
+                    and (candidate is None or branch.id != candidate.branch_id)):
+                return True, None
+        return False, parent_provider
     branches = db.query(Branch).join(Provider)
     if provider_type:
         branches = branches.filter(Provider.provider_type == provider_type)

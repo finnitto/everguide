@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from io import StringIO
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, StringConstraints
 from typing import Annotated, Literal
+from uuid import UUID
 from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import Response
 from sqlalchemy import func, distinct, text, or_, and_, exists, not_, String, cast
@@ -17,7 +18,7 @@ from app.overture_location_review import (cemetery_boundary, duplicate_recommend
                                           verify_overture_place_location)
 from app.models import OvertureCandidate, OvertureImportRun, Provider, Branch, AuditEvent, CandidateReviewArchive, SourceObservation
 from app.overture_approval import assess_overture_candidate
-from app.overture_publication import lookup_postcodes, postcode_location_reason, publication_retry_due
+from app.overture_publication import lookup_postcodes, postcode_location_reason, publication_retry_due, publish_eligible_draft
 from app.pricing_enrichment import (
     PRICE_PARSER_VERSION,
     queue_approved_overture_candidates_for_pricing,
@@ -28,7 +29,7 @@ from app.overture_tasks import (
     process_overture_candidates, _is_non_first_party_url, _normalised_assessment_row,
     _overture_website_urls, _overture_coordinate,
     _overture_identity_collision_flags, _existing_provider_match,
-    publish_overture_drafts, _core_overture_candidate, _overture_candidate_service_class,
+    PublicationMatchIndex, publish_overture_drafts, _core_overture_candidate, _overture_candidate_service_class,
 )
 from app.candidate_quality import OVERTURE_IMPORT_SERVICE_TYPES, normalise_identity_name, is_valid_uk_postcode, normalise_postcode, website_domain
 from app.place_identity_discovery import _street_key, discover_council_place
@@ -36,7 +37,7 @@ from app.overture_feed import poll_latest_overture_release
 from app.identity_review_auth import require_identity_reviewer
 from app.service_categories import pilot_category_name_supported, OVERTURE_RELATED_TAXONOMIES
 from app.council_venues import COUNCIL_VENUE_SOURCE, VENUE_TYPES
-from app.new_listing_handoff import PreparedCouncilVenue, PreparedListing, insert_council_draft, insert_prepared_draft
+from app.new_listing_handoff import PreparedCouncilVenue, PreparedListing, insert_council_draft, insert_prepared_draft, _lock_destination_for_insert
 
 from app.handoff_run_history import LaptopRun, RUN_HISTORY_ACTION, import_laptop_runs
 
@@ -275,7 +276,7 @@ def _website_only_exception(candidate):
             == {"overture_first_party_website_unavailable"})
 
 
-def _publication_decisions(db, candidates, postcodes):
+def _publication_decisions(db, candidates, postcodes, *, match_index=None, strict=False):
     from app.overture_service_evidence import SPECIALIST_CLASSES, VENUE_CLASSES, branch_proof_matches
 
     items = []
@@ -290,7 +291,7 @@ def _publication_decisions(db, candidates, postcodes):
         duplicate, coordinate_conflict = _overture_identity_collision_flags(db, candidate)
         verified_website = evidence.get("verification_status") == "reachable" and evidence.get("robots_allowed") is True
         existing_conflict, parent = _existing_provider_match(db, row, candidate=candidate, verified_website=verified_website,
-            verified_location=evidence.get("identity_evidence_status") == "matched")
+            verified_location=evidence.get("identity_evidence_status") == "matched", match_index=match_index, strict=strict)
         assessment = assess_overture_candidate(
             row, first_party_evidence=evidence,
             point_in_england=point if scope == "england" else None,
@@ -314,7 +315,7 @@ def _publication_decisions(db, candidates, postcodes):
         service_class = assessment.get("service_class")
         proof = evidence.get("service_branch_evidence")
         proved_branch = branch_proof_matches(proof, row, service_class)
-        if (settings.new_listing_workflow_enabled
+        if ((strict or settings.new_listing_workflow_enabled)
                 and service_class in VENUE_CLASSES and not proved_branch
                 and evidence.get("identity_evidence_status") != "matched"
                 and (evidence.get("independent_place_identity") or {}).get("status") != "matched"):
@@ -322,7 +323,7 @@ def _publication_decisions(db, candidates, postcodes):
             # name and address refer to the same place. Require named,
             # first-party corroboration until stronger operator checks exist.
             reasons.append("place_identity_not_independently_confirmed")
-        if (settings.new_listing_workflow_enabled and service_class in SPECIALIST_CLASSES
+        if ((strict or settings.new_listing_workflow_enabled) and service_class in SPECIALIST_CLASSES
                 and candidate.outcome != "auto_approved_published" and not proved_branch):
             reasons.append("specialist_service_and_branch_not_confirmed")
         # Apply the same first-party category and identity checks to related
@@ -525,6 +526,121 @@ def repair_council_cemetery_draft(candidate_id: int, payload: CemeteryDraftRepai
                       action="council_cemetery_draft_repaired", detail={**repair, "previous": previous, "council_evidence": evidence}))
     db.commit()
     return {"status": "draft_repaired", "candidate_id": candidate_id, "verified_postcode": evidence.get("matched_postcode"), **repair}
+
+
+class PublicationTarget(BaseModel):
+    id: int = Field(gt=0)
+    gers_id: str = Field(min_length=1, max_length=80)
+
+
+class HandoffPublicationRun(BaseModel):
+    operation_id: UUID
+    targets: list[PublicationTarget] = Field(min_length=1, max_length=5000)
+
+
+class PublicationPostcode(BaseModel):
+    country: str = Field(min_length=1, max_length=80)
+    latitude: float = Field(ge=-90, le=90, allow_inf_nan=False)
+    longitude: float = Field(ge=-180, le=180, allow_inf_nan=False)
+
+
+class HandoffPublicationBatch(BaseModel):
+    offset: int = Field(ge=0)
+    postcodes: dict[str, PublicationPostcode] = Field(max_length=50)
+
+
+@router.post("/publication/handoff-runs")
+def start_handoff_publication(payload: HandoffPublicationRun, reviewer: str = Depends(require_identity_reviewer),
+                              db: Session = Depends(get_db)):
+    """Open an explicit run for transferred drafts without enabling automated jobs."""
+    if not settings.new_listing_handoff_enabled:
+        raise HTTPException(409, "The listing handoff is disabled.")
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(196512031)"))
+    targets = {item.id: item.gers_id for item in payload.targets}
+    if len(targets) != len(payload.targets) or len(set(targets.values())) != len(targets):
+        raise HTTPException(422, "The publication allowlist contains repeated identities.")
+    ids = sorted(targets)
+    fingerprint = location_fingerprint([(i, targets[i]) for i in ids])
+    operation_id = str(payload.operation_id)
+    prior = db.query(OvertureImportRun).filter(
+        OvertureImportRun.outcomes["_meta"]["handoff_operation_id"].as_string() == operation_id,
+    ).one_or_none()
+    if prior:
+        if prior.outcomes["_meta"]["allowlist_fingerprint"] != fingerprint:
+            raise HTTPException(409, "The operation already has a different allowlist.")
+        return _run_dict(prior)
+    handed_off = exists().where(AuditEvent.entity_type == "overture_candidate",
+                                AuditEvent.entity_id == OvertureCandidate.id,
+                                AuditEvent.action == "new_listing_handoff_imported")
+    current = dict(db.query(OvertureCandidate.id, OvertureCandidate.gers_id).filter(
+        OvertureCandidate.id.in_(ids), handed_off,
+    ).all())
+    if current != targets:
+        raise HTTPException(409, "The allowlist must match transferred Overture identities.")
+    run = OvertureImportRun(status="queued", records_received=len(ids), records_processed=0,
+        outcomes={"_meta": {"run_type": "handoff_publication", "ingestion_method": "automatic_publication",
+                            "handoff_operation_id": operation_id, "allowlist_fingerprint": fingerprint,
+                            "requested_by": reviewer, "candidate_ids": ids}, "published": 0, "held": 0})
+    db.add(run)
+    db.commit()
+    return _run_dict(run)
+
+
+@router.post("/publication/handoff-runs/{run_id}/batch")
+def apply_handoff_publication(run_id: int, payload: HandoffPublicationBatch, db: Session = Depends(get_db)):
+    """Check one locked batch with laptop postcode evidence and current staging duplicates."""
+    if not settings.new_listing_handoff_enabled:
+        raise HTTPException(409, "The listing handoff is disabled.")
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(196512031)"))
+    _lock_destination_for_insert(db)
+    run = db.query(OvertureImportRun).filter_by(id=run_id).with_for_update().one_or_none()
+    outcomes = dict(run.outcomes or {}) if run else {}
+    meta = outcomes.get("_meta") or {}
+    if not run or meta.get("run_type") != "handoff_publication":
+        raise HTTPException(404, "The handoff publication run was not found.")
+    if run.status == "completed" or payload.offset < run.records_processed:
+        return {**_run_dict(run), "items": []}
+    if payload.offset != run.records_processed or run.status not in {"queued", "processing"}:
+        raise HTTPException(409, "The batch must start at the current run offset.")
+    ids = meta["candidate_ids"][payload.offset:payload.offset + 25]
+    candidates = db.query(OvertureCandidate).filter(OvertureCandidate.id.in_(ids)).order_by(OvertureCandidate.id).all()
+    postal_keys = {" ".join(str(candidate.postcode or "").upper().split()) for candidate in candidates}
+    postcode_results = {key: value.model_dump() for key, value in payload.postcodes.items() if key in postal_keys}
+    decisions = _publication_decisions(db, candidates, postcode_results, match_index=PublicationMatchIndex(db), strict=True)
+    now = datetime.now(timezone.utc)
+    run.started_at = run.started_at or now
+    results = []
+    for candidate, decision in zip(candidates, decisions, strict=True):
+        reasons = decision["reasons"]
+        provider = db.get(Provider, candidate.provider_id) if candidate.provider_id else None
+        branch = db.get(Branch, candidate.branch_id) if candidate.branch_id else None
+        private = bool(provider and branch and provider.status == branch.status == "draft")
+        if not private:
+            reasons.append("transferred_draft_not_private")
+        published = publish_eligible_draft(db, candidate, provider, branch, reasons, enabled=True)
+        status = "published" if published else "held"
+        assessment = dict(candidate.assessment or {})
+        if private:
+            assessment["outcome"] = candidate.outcome
+            assessment["publication_gate"] = {"status": status, "reasons": reasons, "run_id": run.id,
+                                              "checked_at": now.isoformat(), "attempt_count": 1}
+            candidate.assessment = assessment
+        outcomes[status] += 1
+        results.append({"candidate_id": candidate.id, "branch_id": candidate.branch_id, "status": status,
+                        "name": candidate.candidate_name, "postcode": candidate.postcode,
+                        "category": assessment.get("service_class"), "reasons": reasons})
+    for missing_id in set(ids) - {candidate.id for candidate in candidates}:
+        outcomes["held"] += 1
+        results.append({"candidate_id": missing_id, "status": "held", "reasons": ["transferred_draft_missing"]})
+    run.records_processed += len(ids)
+    run.outcomes = outcomes
+    run.status = "completed" if run.records_processed == run.records_received else "processing"
+    if run.status == "completed":
+        run.completed_at = datetime.now(timezone.utc)
+    db.commit()
+    return {**_run_dict(run), "items": results}
 
 
 @router.post("/publication/runs", status_code=202)

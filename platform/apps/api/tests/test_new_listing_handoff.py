@@ -372,3 +372,30 @@ def test_laptop_publication_evidence_can_transfer_a_website_free_funeral_directo
     db.add(other)
     db.commit()
     assert _existing_provider_match(db, row, candidate=candidate) == (True, None)
+
+
+def test_handoff_publication_checks_exact_allowlist_and_is_idempotent(db, monkeypatch):
+    from app.config import settings
+    from app.routers import overture
+
+    monkeypatch.setattr(settings, "new_listing_handoff_enabled", True)
+    monkeypatch.setattr(settings, "overture_auto_publish", False)
+    data = prepared().model_dump()
+    data["record"]["sources_json"][0]["license"] = "CDLA-Permissive-2.0"
+    data["record"]["website"] = "https://example.test"
+    first_id = insert_prepared_draft(db, PreparedListing.model_validate(data), reviewer="reviewer")["candidate_id"]
+    data["record"].update(gers_id="other-id", name="Different Funeral Directors")
+    second_id = insert_prepared_draft(db, PreparedListing.model_validate(data), reviewer="reviewer")["candidate_id"]
+    db.commit()
+    payload = overture.HandoffPublicationRun(operation_id="eb36556e-b477-429d-9c97-5bd8140539dd",
+        targets=[{"id": first_id, "gers_id": "new-id"}])
+    run = overture.start_handoff_publication(payload, "reviewer", db)
+    assert overture.start_handoff_publication(payload, "reviewer", db)["id"] == run["id"]
+    batch = overture.HandoffPublicationBatch(offset=0, postcodes={"SS6 7AA": {
+        "country": "England", "latitude": 51.5, "longitude": 0.6,
+    }})
+    result = overture.apply_handoff_publication(run["id"], batch, db)
+    assert result["items"][0]["status"] == "published", result["items"]
+    assert result["status"] == "completed" and result["outcomes"]["published"] == 1
+    assert overture.apply_handoff_publication(run["id"], batch, db)["items"] == []
+    assert db.get(OvertureCandidate, second_id).outcome == "enrichment_approved"
