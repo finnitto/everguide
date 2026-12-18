@@ -345,10 +345,10 @@
 }
 
 /* Clearly identify a guidance destination reached from the checklist. */
-.stage-page .guide-cards article:target{grid-column:1 / -1;border:2px solid #659c77;background:#f1f8f1;box-shadow:0 0 0 5px rgba(101,156,119,.12),0 12px 32px rgba(31,75,44,.09);scroll-margin-top:24px}
-.stage-page .guide-cards article:target::before{content:"RELATED GUIDANCE";display:inline-block;margin-bottom:12px;color:#376c49;font-size:11px;font-weight:750;letter-spacing:.09em}
+.stage-page .guide-cards article:target{grid-column:1 / -1;inline-size:100%;max-inline-size:48rem;box-sizing:border-box;border-color:#a8c6b2;background:#f1f8f1;box-shadow:inset 3px 0 #659c77;scroll-margin-top:24px}
+
 .guide-intro-layout .guide-now:target,.guide-intro-layout .guide-situations details:target{border-color:#659c77;background:#edf7ef;box-shadow:0 0 0 4px rgba(101,156,119,.13)}
-.guide-intro-layout .guide-now:target::before,.guide-intro-layout .guide-situations details:target summary::before{content:"Related guidance";display:block;color:#376c49;font-size:12px;font-weight:700}
+.guide-intro-layout .guide-situations details:target summary::before{content:"Related guidance";display:block;color:#376c49;font-size:12px;font-weight:700}
 .guide-intro-layout .guide-situations details:target summary::before{position:absolute;top:4px;left:12px;font-size:10px}
 .guide-intro-layout .guide-situations details:target summary{position:relative;padding-top:22px}
 .stage-back-links{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
@@ -361,14 +361,14 @@
 .guide-page .guide-stage-link.stage-before{background:rgba(247,232,222,.8)}
 .guide-page .guide-stage-link.stage-after{background:rgba(236,232,245,.8)}
 .guide-page .guide-stage-link{border:1px solid rgba(255,255,255,.8);box-shadow:0 12px 32px rgba(32,69,46,.04),inset 0 1px rgba(255,255,255,.75);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
-.guide-page .guide-cards article:target{background:#f1f8f1;border-color:#659c77}
+.guide-page .guide-cards article:target{background:#f1f8f1;border-color:#a8c6b2}
 
 /* Give the guide checklist the full reading width beneath the journey. */
 @media(min-width:901px){.guide-journey-sidebar{grid-row:1}.guide-journey-checklist{grid-column:1 / -1;grid-row:2}}
 .checklist-group{scroll-margin-top:24px}
 
 /* Keep the first-steps destination highlighted over the glass panel styling. */
-.guide-page .guide-intro-layout .guide-now:target{background:#edf7ef;border:2px solid #659c77;box-shadow:0 0 0 4px rgba(101,156,119,.18),0 12px 32px rgba(31,75,44,.09)}
+.guide-page .guide-intro-layout .guide-now:target{padding:clamp(12px,1.5vw,18px);border-radius:16px;background:#edf7ef;border:1px solid #a8c6b2;box-shadow:inset 3px 0 #659c77}
 .guide-page .guide-intro-layout .guide-situations details:target{border:2px solid #659c77;background:#edf7ef;box-shadow:0 0 0 4px rgba(101,156,119,.18)}
 @media(forced-colors:active){.guide-page .guide-intro-layout .guide-now:target,.guide-page .guide-intro-layout .guide-situations details:target{outline:3px solid Highlight;outline-offset:3px}}
 
