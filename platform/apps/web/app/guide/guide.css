@@ -371,3 +371,18 @@
 .guide-page .guide-journey-sidebar .guide-now:target{background:#edf7ef;border:2px solid #659c77;box-shadow:0 0 0 4px rgba(101,156,119,.18),0 12px 32px rgba(31,75,44,.09)}
 .guide-page .guide-journey-sidebar .guide-situations details:target{border:2px solid #659c77;background:#edf7ef;box-shadow:0 0 0 4px rgba(101,156,119,.18)}
 @media(forced-colors:active){.guide-page .guide-journey-sidebar .guide-now:target,.guide-page .guide-journey-sidebar .guide-situations details:target{outline:3px solid Highlight;outline-offset:3px}}
+
+.guide-page .guide-shell > .guide-now { margin: 0 0 24px; }
+.guide-print-checklist { display: none; }
+@media print {
+  body:has(> .guide-print-checklist) > :not(.guide-print-checklist) { display: none !important; }
+  body > .guide-print-checklist { display: block; color: #000; background: #fff; padding: 0; }
+  .guide-print-checklist h2 { break-after: avoid; font-size: 1.1em; }
+  .guide-print-checklist ul { list-style: none; padding-left: 0; }
+  .guide-print-checklist li { break-inside: avoid; margin-bottom: 4px; }
+}
+
+@media (min-width: 901px) {
+  .guide-page .guide-journey-checklist { grid-column: 2; grid-row: 1; }
+  .guide-page .guide-journey-checklist .personal-checklist { margin-top: 0; }
+}

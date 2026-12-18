@@ -97,8 +97,9 @@ def list_providers(q: str | None = None, status: str | None = None, limit: int =
 
 @router.get("/providers/branches/location-worklist", dependencies=[Depends(require_identity_reviewer)])
 def location_worklist(q: str | None = Query(None, max_length=120), branch_id: int | None = Query(None, ge=1),
-                      limit: int = Query(12, ge=1, le=50), db: Session = Depends(get_db)):
-    """Return a bounded sample of published physical-service listings awaiting a location classification."""
+                      limit: int = Query(12, ge=1, le=50), offset: int = Query(0, ge=0),
+                      db: Session = Depends(get_db)):
+    """Return a page of physical-service locations and the matching total."""
     base = db.query(Branch, Provider).join(Provider)
     if branch_id is not None:
         base = base.filter(Branch.id == branch_id)
@@ -116,9 +117,10 @@ def location_worklist(q: str | None = Query(None, max_length=120), branch_id: in
         base = base.filter(Branch.status == "published", Provider.status == "published",
                            Provider.provider_type != "online_memorial",
                            func.coalesce(last_type, "unknown") == "unknown")
-    rows = base.order_by(Branch.branch_name, Branch.id).limit(limit).all()
+    total = base.count()
+    rows = base.order_by(Branch.branch_name, Branch.id).offset(offset).limit(limit).all()
     reviews = _branch_location_reviews(db, [branch.id for branch, _ in rows])
-    return {"items": [
+    return {"count": total, "offset": offset, "limit": limit, "items": [
         {"id": branch.id, "name": branch.branch_name, "provider": provider.trading_name,
          "address": ", ".join(part for part in (branch.address_line_1, branch.address_line_2,
                                                branch.town_city, branch.postcode) if part),

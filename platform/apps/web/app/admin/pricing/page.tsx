@@ -52,6 +52,8 @@ type PriceEvidence = {
   amount_upper?: string | null;
   currency: string;
   price_basis: string;
+  includes?: string[];
+  excludes?: string[];
   source_name: string;
   source_url: string;
   source_permission_id?: number | null;
@@ -350,6 +352,11 @@ function PricingWorkspace() {
                     </div>
                     <div className="review-note">
                       <strong>Source quotation</strong>
+                      {row.option_group_name && <p><b>Package</b> {row.option_group_name}</p>}
+                      {row.includes?.length ? <div><b>Includes</b><ul>{row.includes.map((item, index) => <li key={index}>{item}</li>)}</ul></div> : null}
+                      {row.excludes?.length ? <div><b>Excludes</b><ul>{row.excludes.map((item, index) => <li key={index}>{item}</li>)}</ul></div> : null}
+                      {!row.option_group_name && /^(at|price|from)$/i.test(row.service_name.trim()) &&
+                        <p>Package context was missing from this extraction. Check the cited page before approving.</p>}
                       <blockquote>{row.evidence_excerpt || "No quotation supplied"}</blockquote>
                       <small>{provenance.source_format?.toUpperCase() || "Source"}{provenance.source_page_number ? " · page " + provenance.source_page_number : ""} · Retrieved {new Date(row.source_retrieved_at).toLocaleDateString("en-GB")}</small>
                       <a href={row.source_url} target="_blank" rel="noreferrer">Open cited price source ↗</a>

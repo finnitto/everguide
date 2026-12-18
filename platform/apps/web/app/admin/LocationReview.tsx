@@ -1,6 +1,6 @@
 "use client";
 
-import {type FormEvent, useCallback, useEffect, useState} from "react";
+import {type FormEvent, useCallback, useEffect, useRef, useState} from "react";
 import {useReviewerSession} from "./AdminWorkspace";
 
 const API = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
@@ -17,6 +17,12 @@ export default function LocationReview({token, branchId}: {token: string; branch
   const {rejectToken} = useReviewerSession();
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
+  const pageSize = 12;
+  const [page, setPage] = useState(0);
+  const [total, setTotal] = useState(0);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const openNext = useRef(false);
+  const [revision, setRevision] = useState(0);
   const [results, setResults] = useState<Listing[]>([]);
   const [selected, setSelected] = useState<Listing>();
   const [message, setMessage] = useState("");
@@ -35,21 +41,40 @@ export default function LocationReview({token, branchId}: {token: string; branch
 
   useEffect(() => {
     const controller = new AbortController();
-    const params = new URLSearchParams(search ? {q: search, limit: "30"} : branchId ? {branch_id: String(branchId)} : {});
+    const params = new URLSearchParams({limit: String(pageSize), offset: String(page * pageSize)});
+    if (search) params.set("q", search);
+    else if (branchId) params.set("branch_id", String(branchId));
     request("/api/v1/providers/branches/location-worklist?" + params, {signal: controller.signal})
       .then(data => {
+        if (controller.signal.aborted) return;
+        setTotal(data.count);
+        if (!data.items.length && page > 0) {
+          setPage(Math.max(0, Math.ceil(data.count / pageSize) - 1));
+          return;
+        }
         setResults(data.items);
-        setSelected(!search && branchId ? data.items[0] : undefined);
+        if (openNext.current || (!search && branchId)) setSelected(data.items[0]);
+        openNext.current = false;
       })
       .catch(err => { if (!controller.signal.aborted) setError(err.message); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [request, branchId, search]);
+  }, [request, branchId, search, page, pageSize, revision]);
+
+  useEffect(() => {
+    if (selected && !dialog.current?.open) dialog.current?.showModal();
+    if (!selected && dialog.current?.open) dialog.current?.close();
+  }, [selected]);
+
+  function changePage(nextPage: number) {
+    setSelected(undefined); setError(""); setMessage(""); setLoading(true); setPage(nextPage);
+  }
 
   function find(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (query.trim() === search) return;
     setError(""); setMessage(""); setSelected(undefined); setLoading(true);
+    setPage(0);
     setSearch(query.trim());
   }
 
@@ -64,11 +89,13 @@ export default function LocationReview({token, branchId}: {token: string; branch
       const data = await request("/api/v1/providers/branches/" + selected.id + "/location-review", {
         method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(Object.fromEntries(values)),
       });
-      const updated = {...selected, review: {type: locationType, source_url: String(values.get("source_url"))}};
-      const remaining = results.filter(item => item.id !== selected.id);
-      setResults(search || branchId || locationType === "unknown"
-        ? results.map(item => item.id === selected.id ? updated : item) : remaining);
-      setSelected(next ? results[results.findIndex(item => item.id === selected.id) + 1] || remaining[0] : updated);
+      const following = results[results.findIndex(item => item.id === selected.id) + 1];
+      setSelected(next ? following : undefined);
+      if (next && !following) {
+        openNext.current = true;
+        if (search || locationType === "unknown") setPage(page + 1);
+      }
+      setRevision(value => value + 1);
       setMessage(data.message);
     } catch (err) {setError(err instanceof Error ? err.message : "Could not save review.");}
     finally {setSaving(false);}
@@ -80,11 +107,11 @@ export default function LocationReview({token, branchId}: {token: string; branch
       <label>Business name or postcode <input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search name or postcode" minLength={2} required/></label>
       <button className="modern-btn primary">Find listing</button>
       {search && !branchId && <button type="button" className="modern-btn soft" onClick={() => {
-        setQuery(""); setSearch(""); setSelected(undefined); setError(""); setLoading(true);
+        setQuery(""); setSearch(""); setPage(0); setSelected(undefined); setError(""); setLoading(true);
       }}>Back to worklist</button>}
     </form>
     {message && <p role="status">{message}</p>}{error && <p role="alert">{error}</p>}
-    <div className="location-review-grid">
+    <div>
       <div className="location-review-list">
         <h3>{search ? "Search results" : branchId ? "Linked listing" : "Needs location review"}</h3>
         {loading ? <p role="status">Loading listings…</p> : !results.length ? <p>No listings found.</p> :
@@ -94,8 +121,17 @@ export default function LocationReview({token, branchId}: {token: string; branch
             <small>{types.find(type => type.id === item.review?.type)?.label || "Not confirmed"}</small>
           </button>)}
       </div>
+      {total > pageSize && <nav className="top-actions location-pages" aria-label="Location review pages">
+        <button type="button" className="modern-btn soft" onClick={() => changePage(page - 1)} disabled={loading || saving || page === 0}>Previous</button>
+        <span role="status">{page * pageSize + 1}–{Math.min(total, (page + 1) * pageSize)} of {total}</span>
+        <button type="button" className="modern-btn soft" onClick={() => changePage(page + 1)} disabled={loading || saving || (page + 1) * pageSize >= total}>Next</button>
+      </nav>}
+      <dialog className="location-evidence-dialog" ref={dialog} aria-labelledby="location-evidence-heading"
+        onCancel={event => { event.preventDefault(); if (!saving) setSelected(undefined); }}>
       {selected && <form className="location-evidence-form" key={selected.id} onSubmit={save}>
-        <h3>{selected.name}</h3>
+        <div className="section-heading"><h3 id="location-evidence-heading">{selected.name}</h3>
+          <button className="modern-btn soft" type="button" disabled={saving} onClick={() => setSelected(undefined)}>Close</button></div>
+        {error && <p role="alert">{error}</p>}
         <p>{selected.provider} · Listing #{selected.id}</p>
         <p>{selected.address || "No directory address recorded."}</p>
         {selected.website && /^https?:\/\//i.test(selected.website) &&
@@ -109,8 +145,9 @@ export default function LocationReview({token, branchId}: {token: string; branch
         <label>Evidence from source <textarea name="evidence_excerpt" minLength={10} rows={2} required/></label>
         <label>Review notes <textarea name="review_notes" minLength={10} rows={2} required/></label>
         <div className="top-actions"><button className="modern-btn primary" disabled={saving}>{saving ? "Saving…" : "Save location review"}</button>
-          {!search && !branchId && results.length > 1 && <button className="modern-btn soft" value="next" disabled={saving}>Save and open next</button>}</div>
+          {!branchId && (results.some((item, index) => item.id === selected.id && index + 1 < results.length) || (page + 1) * pageSize < total) && <button className="modern-btn soft" value="next" disabled={saving}>Save and open next</button>}</div>
       </form>}
+      </dialog>
     </div>
   </section>;
 }

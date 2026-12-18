@@ -521,3 +521,8 @@
 
 .admin-workspace .history-source { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
 .admin-workspace .history-source [aria-pressed="true"] { background: #e4f0e9; border-color: #83ae97; color: #174c38; }
+
+.admin-workspace .location-pages { margin-top: 16px; justify-content: space-between; align-items: center; }
+.admin-workspace .location-evidence-dialog { width: min(700px, calc(100% - 24px)); max-height: calc(100dvh - 24px); padding: 0; border: 1px solid var(--workspace-line); border-radius: 12px; background: #f8fbf9; color: inherit; }
+.admin-workspace .location-evidence-dialog::backdrop { background: rgb(16 37 32 / 55%); }
+.admin-workspace .location-evidence-dialog .location-evidence-form { border: 0; }

@@ -107,6 +107,8 @@ class _VisiblePageParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.text_parts: list[str] = []
         self.lines: list[str] = []
+        self.list_items: list[str] = []
+        self._list_item = False
         self._line_parts: list[str] = []
         self._table_row = False
         self._table_cells: list[str] = []
@@ -136,6 +138,8 @@ class _VisiblePageParser(HTMLParser):
             self._cell_parts = []
         elif tag in self._BLOCK_TAGS and not self._table_row:
             self._flush_line()
+            if tag == "li":
+                self._list_item = True
 
     def handle_endtag(self, tag):
         tag = tag.lower()
@@ -162,6 +166,8 @@ class _VisiblePageParser(HTMLParser):
             self._table_cells = []
         elif tag in self._BLOCK_TAGS and not self._table_row:
             self._flush_line()
+            if tag == "li":
+                self._list_item = False
         if tag in self._skip_tags and self._skip_depth:
             self._skip_depth -= 1
 
@@ -196,6 +202,8 @@ class _VisiblePageParser(HTMLParser):
         line = _normalise_space(" ".join(self._line_parts))
         if line:
             self.lines.append(line)
+            if self._list_item:
+                self.list_items.append(self.lines[-1])
         self._line_parts = []
 
     def handle_startendtag(self, tag, attrs):
@@ -566,6 +574,7 @@ def _fetch_price_pages(
                 diagnostics["pages_skipped"]["page_without_explicit_prices"] = diagnostics["pages_skipped"].get("page_without_explicit_prices", 0) + 1
                 continue
             pages.append({
+                    "html_list_items": parser.list_items if not is_pdf else [],
                     "url": final_url,
                     "title": title,
                     "text": text,
@@ -1215,6 +1224,17 @@ def _extract_rule_based_prices(pages: list[dict]) -> dict:
             if group_is_direct_service:
                 service_name = active_group
                 price_basis = "from"
+            html_package_heading = None
+            if (page.get("source_format", "html") == "html" and index > 0 and len(matches) == 1
+                    and re.fullmatch(r"\s*(?:at|from|price)\s*[:–-]?\s*", line[:matches[0].start()], re.I)):
+                previous = lines[index - 1]
+                if (len(previous) <= 120 and not GBP_AMOUNT.search(previous)
+                        and re.search(r"\b(?:direct cremation|unattended cremation|cremation service|funeral package)\b",
+                                      previous, re.I)):
+                    html_package_heading = previous
+                    service_name = previous
+                else:
+                    continue
             if not service_name or not re.search(r"[A-Za-z]{2,}", service_name):
                 continue
             if re.fullmatch(r"total\s+price", service_name, re.I):
@@ -1248,6 +1268,22 @@ def _extract_rule_based_prices(pages: list[dict]) -> dict:
                     fee_type = "package"
                 quote_lines = ([active_group_line, line]
                                if active_group_line and active_group_line != line else [line])
+            includes = []
+            if html_package_heading:
+                option_group_name = html_package_heading
+                service_category = _line_service_category(html_package_heading)
+                fee_type = "package"
+                standard = None
+                quote_lines = [html_package_heading, line]
+                if re.search(r"\b(?:which includes|includes the following)\b", line, re.I):
+                    list_items = set(page.get("html_list_items") or [])
+                    for following in lines[index + 1:index + 7]:
+                        if following not in list_items or GBP_AMOUNT.search(following) or len(following) > 160:
+                            break
+                        if len(" ".join([*quote_lines, following])) > 400:
+                            break
+                        includes.append(following)
+                        quote_lines.append(following)
             quote = _normalise_space(" ".join(quote_lines))
             if len(quote) > 400 or (
                 option_group_name
@@ -1269,7 +1305,7 @@ def _extract_rule_based_prices(pages: list[dict]) -> dict:
                 "amount_upper": amount_upper,
                 "currency": "GBP",
                 "price_basis": price_basis,
-                "includes": [],
+                "includes": includes,
                 "excludes": [],
                 "source_page_url": page["url"],
                 "source_page_number": page.get("source_page_number"),

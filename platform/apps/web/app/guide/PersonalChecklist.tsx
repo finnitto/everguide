@@ -1,5 +1,6 @@
 "use client";
 
+import {createPortal} from "react-dom";
 import { useEffect, useState } from "react";
 import { guideHref } from "./guideRoutes";
 
@@ -203,14 +204,16 @@ export default function PersonalChecklist() {
   }
 
   const markedCount = tasks.filter(task => checked.includes(task.id)).length;
+  const preview = loaded ? document.getElementById("checklist-preview") : null;
 
-  return <section className="personal-checklist" id="checklist" aria-labelledby="checklist-heading">
+  return <><section className="personal-checklist" id="checklist" aria-labelledby="checklist-heading">
     <div className="checklist-heading">
       <div><p className="directory-eyebrow"><span /> YOUR OPTIONAL CHECKLIST</p><h2 id="checklist-heading">Your checklist</h2><p>Open a section and tick off steps as you go. Select the book icon to read related guidance.</p></div>
     </div>
     <div className="checklist-progress-label"><span>Your progress</span><span aria-live="polite">{markedCount} of {tasks.length} marked</span></div>
     <div className="checklist-progress" role="progressbar" aria-label="Checklist progress" aria-valuemin={0} aria-valuemax={tasks.length} aria-valuenow={markedCount}><span style={{width: `${markedCount / tasks.length * 100}%`}} /></div>
-    <div className="checklist-tools"><span>Skip any steps that do not apply.</span><button type="button" className="checklist-filter" aria-pressed={remainingOnly} onClick={() => setRemainingOnly(value => !value)}>{remainingOnly ? "Showing unmarked steps" : "Show unmarked steps"}</button></div>
+    <div className="checklist-tools"><span>Skip any steps that do not apply.</span>
+    <button type="button" className="checklist-filter" onClick={() => window.print()}>Print checklist</button><button type="button" className="checklist-filter" aria-pressed={remainingOnly} onClick={() => setRemainingOnly(value => !value)}>{remainingOnly ? "Showing unmarked steps" : "Show unmarked steps"}</button></div>
 
     <div className="checklist-groups">{groups.map(group => {
       const completed = group.tasks.filter(task => checked.includes(task.id)).length;
@@ -224,5 +227,17 @@ export default function PersonalChecklist() {
     })}</div>
     <p className="checklist-privacy">{storageAvailable ? "Your ticks are saved in this browser on this device and are not sent to Waylanta. Anyone using this browser can see them. Clearing browser data removes them." : "Your browser could not save your ticks. They will be lost when you close this page."}</p>
     <button type="button" onClick={clear} disabled={!loaded || checked.length === 0}>Clear checklist</button>
-  </section>;
+  </section>
+  {preview && createPortal(<span className="checklist-preview-count">
+    {markedCount} of {tasks.length} marked. {storageAvailable ? "Saves in this browser." : "Saving is unavailable in this browser."}
+  </span>, preview)}
+  {loaded && createPortal(<section className="guide-print-checklist">
+    <h1>Waylanta checklist</h1>
+    <p>{markedCount} of {tasks.length} marked. Skip steps that do not apply.</p>
+    {groups.map(group => <section key={group.id}>
+      <h2>{group.title}</h2>
+      <ul>{group.tasks.map(task => <li key={task.id}>{checked.includes(task.id) ? "☑" : "☐"} {task.label}</li>)}</ul>
+    </section>)}
+  </section>, document.body)}
+  </>;
 }

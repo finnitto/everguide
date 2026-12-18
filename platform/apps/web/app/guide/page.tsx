@@ -39,22 +39,11 @@ export default function GuidePage() {
         <p className="guide-scope"><span aria-hidden="true">✳</span> UK guidance · Some steps vary by nation</p>
       </div><aside className="guide-hero-aside guide-hero-checklist" aria-label="Your personal checklist">
         <div className="guide-aside-heading"><span aria-hidden="true">✓</span><div><strong>A little help staying organised</strong><small>Your checklist is here when you need it</small></div></div>
-        <p>Keep track of what matters, one step at a time.</p>
+        <p id="checklist-preview" />
         <a href="#checklist">Explore your checklist</a>
       </aside>
       </section>
 
-      <nav className="guide-stage-nav" aria-label="Guide stages">
-        <Link href="/guide/first-days"><span>01</span><strong>The first few days</strong><small>What to do first</small></Link>
-        <Link href="/guide/before-funeral"><span>02</span><strong>Before the funeral</strong><small>Choices and arrangements</small></Link>
-        <Link href="/guide/after-funeral"><span>03</span><strong>After the funeral</strong><small>Practical and emotional support</small></Link>
-      </nav>
-      <div className="guide-journey-layout"><div className="guide-journey-main">
-
-      <Link className="guide-stage guide-stage-link stage-first" href="/guide/first-days"><div className="guide-stage-summary"><div className="guide-stage-title"><span aria-hidden="true">01</span><div><p>THE FIRST FEW DAYS</p><h2>Find your first steps</h2><p>Start with the practical things that may need your attention. You can ask someone to help.</p></div></div><span className="guide-stage-toggle" aria-hidden="true">›</span></div></Link>
-      <Link className="guide-stage guide-stage-link stage-before" href="/guide/before-funeral"><div className="guide-stage-summary"><div className="guide-stage-title"><span aria-hidden="true">02</span><div><p>BEFORE THE FUNERAL</p><h2>Planning the funeral</h2><p>Explore the choices, costs and arrangements that feel right for you and your family.</p></div></div><span className="guide-stage-toggle" aria-hidden="true">›</span></div></Link>
-      <Link className="guide-stage guide-stage-link stage-after" href="/guide/after-funeral"><div className="guide-stage-summary"><div className="guide-stage-title"><span aria-hidden="true">03</span><div><p>AFTER THE FUNERAL</p><h2>Looking after what comes next</h2><p>Find guidance on the estate, accounts and support. You can explore these whenever you need them.</p></div></div><span className="guide-stage-toggle" aria-hidden="true">›</span></div></Link>
-      </div><aside className="guide-journey-sidebar" aria-label="Immediate guidance">
       <section className="guide-now" id="right-now" aria-labelledby="right-now-heading">
         <div className="guide-now-heading"><div><p className="directory-eyebrow"><span /> A PLACE TO BEGIN</p><h2 id="right-now-heading">What should I do now?</h2><p>Choose where the person died to see the first steps for your situation.</p></div></div>
         <div className="guide-situations">
@@ -73,7 +62,12 @@ export default function GuidePage() {
           </div>
         </div>
       </section>
-      </aside><div className="guide-journey-checklist"><PersonalChecklist /></div></div>
+      <div className="guide-journey-layout"><div className="guide-journey-main">
+
+      <Link className="guide-stage guide-stage-link stage-first" href="/guide/first-days"><div className="guide-stage-summary"><div className="guide-stage-title"><span aria-hidden="true">01</span><div><p>THE FIRST FEW DAYS</p><h2>Find your first steps</h2><p>Start with the practical things that may need your attention. You can ask someone to help.</p></div></div><span className="guide-stage-toggle" aria-hidden="true">›</span></div></Link>
+      <Link className="guide-stage guide-stage-link stage-before" href="/guide/before-funeral"><div className="guide-stage-summary"><div className="guide-stage-title"><span aria-hidden="true">02</span><div><p>BEFORE THE FUNERAL</p><h2>Planning the funeral</h2><p>Explore the choices, costs and arrangements that feel right for you and your family.</p></div></div><span className="guide-stage-toggle" aria-hidden="true">›</span></div></Link>
+      <Link className="guide-stage guide-stage-link stage-after" href="/guide/after-funeral"><div className="guide-stage-summary"><div className="guide-stage-title"><span aria-hidden="true">03</span><div><p>AFTER THE FUNERAL</p><h2>Looking after what comes next</h2><p>Find guidance on the estate, accounts and support. You can explore these whenever you need them.</p></div></div><span className="guide-stage-toggle" aria-hidden="true">›</span></div></Link>
+      </div><div className="guide-journey-checklist"><PersonalChecklist /></div></div>
       <aside className="guide-help"><div><p className="directory-eyebrow"><span /> WHEN YOU ARE READY</p><h2>Find local funeral care</h2><p>Explore funeral directors, their details and available prices in your area.</p></div><Link href="/search">Search the directory →</Link></aside>
       <section className="guide-access" aria-labelledby="guide-access-heading"><h2 id="guide-access-heading">Information in other formats</h2><p>Ask the hospital, registrar or funeral director about an interpreter or information in a format that works for you. These external resources may also help:</p><div className="guide-links"><External href="https://signhealth.org.uk/videotags/bereavement/">Bereavement videos in British Sign Language</External><External href="https://www.gov.uk/government/publications/tell-us-once-easy-read-guide">Easy-read guide to Tell Us Once</External></div></section>
       <p className="guide-footnote">This guide is general information. Official processes and eligibility can change; use the linked sources or contact the relevant service for your circumstances.</p>
