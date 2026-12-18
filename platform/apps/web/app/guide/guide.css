@@ -279,7 +279,10 @@
 .personal-checklist{padding:clamp(20px,3vw,30px);border-radius:22px;box-shadow:0 16px 45px #244c350b}
 .checklist-progress{height:7px;overflow:hidden;margin:20px 0 14px;border-radius:99px;background:#e6efe7}
 .checklist-progress span{display:block;height:100%;border-radius:inherit;background:#4b8d67;transition:width .25s ease}
-.checklist-tools{display:flex;align-items:center;justify-content:space-between;gap:12px;color:#496653;font-size:14px}
+.checklist-tools{display:grid;gap:8px;color:#496653;font-size:14px}
+.checklist-tools>p{margin:0}
+.checklist-actions{display:flex;flex-wrap:wrap;gap:8px}
+.personal-checklist .checklist-actions>button{max-width:100%;white-space:normal}
 .personal-checklist .checklist-filter{padding:9px 13px;border-radius:99px;background:#f4f8f3;color:#315e43;font-size:13px;white-space:nowrap}
 .personal-checklist .checklist-filter[aria-pressed=true]{background:#285d43;color:white;border-color:#285d43}
 .checklist-privacy{margin:14px 0 0;color:#587263;font-size:13px;line-height:1.55}
@@ -292,7 +295,7 @@
 .personal-checklist .checklist-group li{padding:16px 0}
 .checklist-complete{color:#3e7050!important}
 @media(max-width:900px){.guide-journey-checklist .personal-checklist{margin-top:8px}}
-@media(max-width:600px){.checklist-tools{align-items:flex-start;flex-direction:column}.guide-stage-nav{margin-bottom:28px}.personal-checklist .checklist-group label{font-size:15px}.guide-hero-copy>p:not(.directory-eyebrow){font-size:16px}}
+@media(max-width:600px){.guide-stage-nav{margin-bottom:28px}.personal-checklist .checklist-group label{font-size:15px}.guide-hero-copy>p:not(.directory-eyebrow){font-size:16px}}
 @media(prefers-reduced-motion:reduce){.checklist-progress span,.guide-stage-summary{transition:none}}
 
 /* A quieter, more tactile checklist on both the home and guide pages. */

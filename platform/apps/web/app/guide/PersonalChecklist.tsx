@@ -212,8 +212,15 @@ export default function PersonalChecklist() {
     </div>
     <div className="checklist-progress-label"><span>Your progress</span><span aria-live="polite">{markedCount} of {tasks.length} marked</span></div>
     <div className="checklist-progress" role="progressbar" aria-label="Checklist progress" aria-valuemin={0} aria-valuemax={tasks.length} aria-valuenow={markedCount}><span style={{width: `${markedCount / tasks.length * 100}%`}} /></div>
-    <div className="checklist-tools"><span>Skip any steps that do not apply.</span>
-    <button type="button" className="checklist-filter" onClick={() => window.print()}>Print checklist</button><button type="button" className="checklist-filter" aria-pressed={remainingOnly} onClick={() => setRemainingOnly(value => !value)}>{remainingOnly ? "Showing unmarked steps" : "Show unmarked steps"}</button></div>
+    <div className="checklist-tools">
+      <p>Skip any steps that do not apply.</p>
+      <div className="checklist-actions">
+        <button type="button" className="checklist-filter" onClick={() => window.print()}>Print checklist</button>
+        <button type="button" className="checklist-filter" aria-pressed={remainingOnly} onClick={() => setRemainingOnly(value => !value)}>
+          {remainingOnly ? "Showing unmarked steps" : "Show unmarked steps"}
+        </button>
+      </div>
+    </div>
 
     <div className="checklist-groups">{groups.map(group => {
       const completed = group.tasks.filter(task => checked.includes(task.id)).length;
