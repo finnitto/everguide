@@ -204,14 +204,15 @@ export default function PersonalChecklist() {
   }
 
   const markedCount = tasks.filter(task => checked.includes(task.id)).length;
-  const preview = loaded ? document.getElementById("checklist-preview") : null;
 
   return <><section className="personal-checklist" id="checklist" aria-labelledby="checklist-heading">
     <div className="checklist-heading">
       <div><p className="directory-eyebrow"><span /> YOUR OPTIONAL CHECKLIST</p><h2 id="checklist-heading">Your checklist</h2><p>Open a section and tick off steps as you go. Select the book icon to read related guidance.</p></div>
     </div>
+    {markedCount > 0 && <>
     <div className="checklist-progress-label"><span>Your progress</span><span aria-live="polite">{markedCount} of {tasks.length} marked</span></div>
     <div className="checklist-progress" role="progressbar" aria-label="Checklist progress" aria-valuemin={0} aria-valuemax={tasks.length} aria-valuenow={markedCount}><span style={{width: `${markedCount / tasks.length * 100}%`}} /></div>
+    </>}
     <div className="checklist-tools">
       <p>Skip any steps that do not apply.</p>
       <div className="checklist-actions">
@@ -225,7 +226,7 @@ export default function PersonalChecklist() {
     <div className="checklist-groups">{groups.map(group => {
       const completed = group.tasks.filter(task => checked.includes(task.id)).length;
       return <details className="checklist-group" data-group={group.id} key={group.id}>
-        <summary><span className="checklist-group-title">{group.title}<small>{completed} of {group.tasks.length} marked</small></span><span className="checklist-group-toggle" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></summary>
+        <summary><span className="checklist-group-title">{group.title}<small>{completed ? `${completed} of ${group.tasks.length} marked` : `${group.tasks.length} ${group.tasks.length === 1 ? "step" : "steps"}`}</small></span><span className="checklist-group-toggle" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></summary>
         <div className="checklist-group-content"><p>{group.description}</p>
           <ul>{group.tasks.filter(task => !remainingOnly || !checked.includes(task.id)).map(task => <li key={task.id}><label><input type="checkbox" checked={checked.includes(task.id)} disabled={!loaded} onChange={event => update(task.id, event.currentTarget.checked)}/><span><strong>{task.label}</strong>{task.note && <small>{task.note}</small>}</span></label><a className="checklist-task-link" onClick={() => rememberReturn(group.id)} href={guideHref(guidanceByTask[task.id])} aria-label={`Read guidance on ${guidanceNames[guidanceByTask[task.id]]}: ${task.label}`} data-tooltip={`Read: ${guidanceNames[guidanceByTask[task.id]]}`}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M12 6.2C9.7 4.5 6.7 4.2 3.5 5.1v13c3.2-.9 6.2-.6 8.5 1.1m0-13c2.3-1.7 5.3-2 8.5-1.1v13c-3.2-.9-6.2-.6-8.5 1.1m0-13v13"/></svg></a></li>)}</ul>{remainingOnly && completed === group.tasks.length && <p className="checklist-complete">All steps in this section are marked.</p>}
           <div className="checklist-resources" aria-label={`Helpful links: ${group.title}`}>{group.links.map(link => <a key={link.href} href={link.href.startsWith("#") ? guideHref(link.href.slice(1)) : link.href} {...(link.href.startsWith("https://") ? {target:"_blank", rel:"noreferrer"} : {})}>{link.label}{link.href.startsWith("https://") && <span className="sr-only"> (opens in a new tab)</span>}</a>)}</div>
@@ -235,9 +236,6 @@ export default function PersonalChecklist() {
     <p className="checklist-privacy">{storageAvailable ? "Your ticks are saved in this browser on this device and are not sent to Waylanta. Anyone using this browser can see them. Clearing browser data removes them." : "Your browser could not save your ticks. They will be lost when you close this page."}</p>
     <button type="button" onClick={clear} disabled={!loaded || checked.length === 0}>Clear checklist</button>
   </section>
-  {preview && createPortal(<span className="checklist-preview-count">
-    {markedCount} of {tasks.length} marked. {storageAvailable ? "Saves in this browser." : "Saving is unavailable in this browser."}
-  </span>, preview)}
   {loaded && createPortal(<section className="guide-print-checklist">
     <h1>Waylanta checklist</h1>
     <p>{markedCount} of {tasks.length} marked. Skip steps that do not apply.</p>

@@ -37,11 +37,7 @@ export default function GuidePage() {
         <h1>One step at a time, <em>when someone dies.</em></h1>
         <p>Find the practical steps and support you need, in your own time.</p>
         <p className="guide-scope"><span aria-hidden="true">✳</span> UK guidance · Some steps vary by nation</p>
-      </div><aside className="guide-hero-aside guide-hero-checklist" aria-label="Your personal checklist">
-        <div className="guide-aside-heading"><span aria-hidden="true">✓</span><div><strong>A little help staying organised</strong><small>Your checklist is here when you need it</small></div></div>
-        <p id="checklist-preview" />
-        <a href="#checklist">Explore your checklist</a>
-      </aside>
+      </div>
       </section>
 
       <section className="guide-now" id="right-now" aria-labelledby="right-now-heading">

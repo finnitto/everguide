@@ -266,9 +266,6 @@
 .guide-shell{max-width:1400px;padding-top:clamp(30px,4vw,54px)}
 .guide-hero{gap:clamp(32px,6vw,90px);padding-bottom:32px}
 .guide-hero h1{font-size:clamp(38px,4vw,56px);line-height:1.08}
-.guide-hero-checklist{background:#f0f5ee;box-shadow:none;border:1px solid #e2ebe1;padding:22px}
-.guide-hero-checklist>p{color:#4b6655;font-size:14px;line-height:1.55;margin:16px 0 12px}
-.guide-hero-checklist>a{display:inline-flex;border:0;padding:0;color:#245e40;font-size:14px;text-decoration:underline;text-underline-offset:4px}
 .guide-stage-nav{margin:12px 0 35px}
 .guide-journey-layout{column-gap:clamp(20px,3vw,36px)}
 .guide-journey-main .guide-stage{margin-bottom:12px}
@@ -359,7 +356,7 @@
 @media(forced-colors:active){.stage-page .guide-cards article:target,.guide-journey-sidebar .guide-now:target,.guide-journey-sidebar .guide-situations details:target{outline:3px solid Highlight;outline-offset:3px}}
 
 /* Translucent surfaces keep the journey light and readable. */
-.guide-page .guide-hero-checklist,.guide-page .guide-journey-sidebar .guide-now,.guide-page .personal-checklist,.guide-page .guide-cards article{background:rgba(255,255,255,.77);border:1px solid rgba(255,255,255,.9);box-shadow:0 16px 40px rgba(32,69,46,.06),inset 0 1px rgba(255,255,255,.8);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}
+.guide-page .guide-journey-sidebar .guide-now,.guide-page .personal-checklist,.guide-page .guide-cards article{background:rgba(255,255,255,.77);border:1px solid rgba(255,255,255,.9);box-shadow:0 16px 40px rgba(32,69,46,.06),inset 0 1px rgba(255,255,255,.8);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}
 .guide-page .guide-stage-link.stage-first{background:rgba(225,241,227,.78)}
 .guide-page .guide-stage-link.stage-before{background:rgba(247,232,222,.8)}
 .guide-page .guide-stage-link.stage-after{background:rgba(236,232,245,.8)}
@@ -389,3 +386,15 @@
   .guide-page .guide-journey-checklist { grid-column: 2; grid-row: 1; }
   .guide-page .guide-journey-checklist .personal-checklist { margin-top: 0; }
 }
+
+.guide-page > .journey-nav { padding-inline: max(clamp(22px, 5vw, 72px), calc((100% - 1400px) / 2 + 72px)); }
+.guide-page .guide-hero { grid-template-columns: minmax(0, 1fr); }
+.guide-page .guide-hero h1 { max-width: 950px; }
+.guide-page .guide-hero h1 em { color: #406d55; }
+.guide-page .guide-situations details { background: #fff; border-color: transparent; box-shadow: 0 4px 20px rgb(0 0 0 / 4%); }
+.guide-page .guide-situations details[open] { border-color: #a8c6b2; }
+.guide-page .guide-situations .situation-icon { border-radius: 50%; background: #eaf3ea; color: #467454; }
+.guide-page .guide-stage-link .guide-stage-title > span { border-radius: 50%; }
+.guide-page .personal-checklist .checklist-actions > button { background: transparent; border: 1px solid #a8c6b2; border-radius: 8px; }
+.guide-page .personal-checklist .checklist-actions > button:hover,
+.guide-page .personal-checklist .checklist-actions > button[aria-pressed=true] { background: #e8f2e9; color: #234e37; }
