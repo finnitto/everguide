@@ -398,3 +398,13 @@
 .guide-page .personal-checklist .checklist-actions > button { background: transparent; border: 1px solid #a8c6b2; border-radius: 8px; }
 .guide-page .personal-checklist .checklist-actions > button:hover,
 .guide-page .personal-checklist .checklist-actions > button[aria-pressed=true] { background: #e8f2e9; color: #234e37; }
+
+@media (min-width: 901px) {
+  .guide-page .guide-hero-copy,
+  .guide-page .guide-now-heading > div {
+    margin-inline: auto;
+    text-align: center;
+  }
+  .guide-page .guide-hero-copy > p:not(.directory-eyebrow) { margin-inline: auto; }
+  .guide-page :is(.guide-hero-copy, .guide-now-heading) .directory-eyebrow { justify-content: center; }
+}
