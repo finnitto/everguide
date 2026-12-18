@@ -226,7 +226,7 @@
 .personal-checklist .checklist-group .checklist-task-link:hover,.personal-checklist .checklist-group .checklist-task-link:focus-visible{border-color:#86b396;background:#e3f2e6;color:#205b3a}
 .checklist-task-link::after{content:attr(data-tooltip);position:absolute;z-index:5;right:calc(100% + 9px);top:50%;transform:translateY(-50%);padding:7px 10px;border-radius:8px;background:#244b39;color:#fff;font-size:12px;font-weight:600;line-height:1.2;white-space:nowrap;opacity:0;visibility:hidden;pointer-events:none;box-shadow:0 5px 15px #173e3220}
 .checklist-task-link:hover::after,.checklist-task-link:focus-visible::after{opacity:1;visibility:visible}
-.guide-situations details[id]{scroll-margin-top:24px}
+.guide-situations details{scroll-margin-top:24px}
 @media(max-width:600px){.personal-checklist .checklist-group li{flex-direction:row;gap:8px}.personal-checklist .checklist-group .checklist-task-link{margin-left:0}}
 @supports (interpolate-size: allow-keywords){
   .checklist-group{interpolate-size:allow-keywords}
