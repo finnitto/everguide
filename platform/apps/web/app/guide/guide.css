@@ -237,7 +237,7 @@
 
 /* Keep the journey in the main reading column and immediate choices close by. */
 .guide-stage-nav{margin-bottom:28px}
-.guide-journey-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(270px,330px);column-gap:28px;align-items:start}
+.guide-journey-layout{display:grid;grid-template-columns:minmax(0,1fr) clamp(340px,34%,440px);column-gap:28px;align-items:start}
 .guide-journey-main{grid-column:1;grid-row:1;min-width:0}
 .guide-journey-sidebar{grid-column:2;grid-row:1 / span 2;min-width:0}
 .guide-journey-checklist{grid-column:1;grid-row:2;min-width:0}
