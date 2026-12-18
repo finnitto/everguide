@@ -929,7 +929,28 @@ def overture_status(db: Session = Depends(get_db)):
     counts = dict(db.query(OvertureCandidate.outcome, func.count(OvertureCandidate.id)).group_by(OvertureCandidate.outcome).all())
     latest = db.query(OvertureImportRun).order_by(OvertureImportRun.id.desc()).first()
     last_check = db.query(AuditEvent).filter(AuditEvent.entity_type == "overture_feed").order_by(AuditEvent.id.desc()).first()
-    return {"pipeline_enabled": True, "render_jobs_available": render_jobs_available(),
+    published = db.query(Branch).join(Provider).filter(Branch.status == "published", Provider.status == "published")
+    council_source = exists().where(SourceObservation.branch_id == Branch.id,
+        SourceObservation.source_type == COUNCIL_VENUE_SOURCE, SourceObservation.review_status == "accepted")
+    overture_source = exists().where(OvertureCandidate.branch_id == Branch.id,
+        OvertureCandidate.provider_id == Branch.provider_id)
+    total_published = published.count()
+    council_published = published.filter(council_source).count()
+    overture_published = published.filter(overture_source, not_(council_source)).count()
+    published_candidate = exists().where(Branch.id == OvertureCandidate.branch_id,
+        Branch.provider_id == OvertureCandidate.provider_id, Branch.status == "published",
+        Provider.id == Branch.provider_id, Provider.status == "published")
+    inventory = {
+        "published": total_published,
+        "overture": overture_published, "council": council_published,
+        "other": total_published - overture_published - council_published,
+        "drafts": db.query(Branch).join(Provider).filter(
+            Branch.status == "draft", Provider.status.in_(["draft", "published"])).count(),
+        "publication_holds": db.query(OvertureCandidate).filter(
+            OvertureCandidate.assessment["publication_gate"]["status"].as_string() == "held",
+            not_(published_candidate)).count(),
+    }
+    return {"pipeline_enabled": True, "render_jobs_available": render_jobs_available(), "directory_inventory": inventory,
         "automatic_processing": settings.overture_auto_process,
         "new_listing_workflow_enabled": settings.new_listing_workflow_enabled,
         "automatic_enrichment_enabled": settings.overture_auto_process and settings.price_enrichment_enabled,
