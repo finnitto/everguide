@@ -237,7 +237,7 @@
 
 /* Keep the journey in the main reading column and immediate choices close by. */
 .guide-stage-nav{margin-bottom:28px}
-.guide-journey-layout{display:grid;grid-template-columns:minmax(0,1fr) clamp(340px,34%,440px);column-gap:28px;align-items:start}
+.guide-journey-layout{display:grid;grid-template-columns:minmax(0,1fr) var(--guide-side-column);column-gap:28px;align-items:start}
 .guide-journey-main{grid-column:1;grid-row:1;min-width:0}
 .guide-journey-sidebar{grid-column:2;grid-row:1 / span 2;min-width:0}
 .guide-journey-checklist{grid-column:1;grid-row:2;min-width:0}
@@ -263,7 +263,7 @@
 @media(min-width:601px) and (max-width:900px){.guide-journey-sidebar .guide-situations{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
 /* A more spacious journey, with a compact, useful checklist. */
-.guide-shell{max-width:1400px;padding-top:clamp(30px,4vw,54px)}
+.guide-shell{--guide-side-column:clamp(400px,44%,550px);max-width:1400px;padding-top:clamp(30px,4vw,54px)}
 .guide-hero{gap:clamp(32px,6vw,90px);padding-bottom:32px}
 .guide-hero h1{font-size:clamp(38px,4vw,56px);line-height:1.08}
 .guide-stage-nav{margin:12px 0 35px}
@@ -372,7 +372,8 @@
 .guide-page .guide-journey-sidebar .guide-situations details:target{border:2px solid #659c77;background:#edf7ef;box-shadow:0 0 0 4px rgba(101,156,119,.18)}
 @media(forced-colors:active){.guide-page .guide-journey-sidebar .guide-now:target,.guide-page .guide-journey-sidebar .guide-situations details:target{outline:3px solid Highlight;outline-offset:3px}}
 
-.guide-page .guide-shell > .guide-now { margin: 0 0 24px; }
+.guide-intro-layout { margin-bottom: 24px; }
+.guide-intro-layout > .guide-now { margin: 0; }
 .guide-print-checklist { display: none; }
 @media print {
   body:has(> .guide-print-checklist) > :not(.guide-print-checklist) { display: none !important; }
@@ -400,11 +401,17 @@
 .guide-page .personal-checklist .checklist-actions > button[aria-pressed=true] { background: #e8f2e9; color: #234e37; }
 
 @media (min-width: 901px) {
-  .guide-page .guide-hero-copy,
-  .guide-page .guide-now-heading > div {
-    margin-inline: auto;
-    text-align: center;
+  .guide-intro-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--guide-side-column);
+    column-gap: clamp(20px, 3vw, 36px);
+    align-items: start;
   }
-  .guide-page .guide-hero-copy > p:not(.directory-eyebrow) { margin-inline: auto; }
-  .guide-page :is(.guide-hero-copy, .guide-now-heading) .directory-eyebrow { justify-content: center; }
+  .guide-intro-layout .guide-hero { padding-bottom: 0; }
+  .guide-intro-layout .guide-now { min-width: 0; }
+  .guide-intro-layout .guide-situations summary { gap: 8px; padding: 12px; }
+  .guide-intro-layout .guide-situations .situation-icon { width: 34px; height: 34px; }
+}
+@media (min-width: 901px) and (max-width: 1120px) {
+  .guide-intro-layout .guide-situations { grid-template-columns: minmax(0, 1fr); }
 }
