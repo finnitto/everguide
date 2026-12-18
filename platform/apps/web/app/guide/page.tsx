@@ -45,10 +45,14 @@ export default function GuidePage() {
           <div className="guide-now-heading"><div><p className="directory-eyebrow"><span /> A PLACE TO BEGIN</p><h2 id="right-now-heading">What should I do now?</h2><p>Choose where the person died to see the first steps for your situation.</p></div></div>
           <div className="guide-situations">
             <div className="guide-situation-column">
-            <details><summary><SituationIcon type="home"/><span className="situation-title">At home<small>Expected or unexpected</small></span><span className="situation-toggle" aria-hidden="true">+</span></summary><div>
+            <details><summary><SituationIcon type="home"/><span className="situation-title">At home<small>Expected or unexpected</small></span><span className="situation-toggle" aria-hidden="true">+</span></summary><div className="guide-home-guidance">
+              <section className="guide-home-step">
               <h3>If the death was expected</h3><p>Contact the person’s GP, community nurse or the care team looking after them. A healthcare professional will confirm the death. You can spend time with the person while you wait.</p>
               <p>If the team is unavailable, use the local out-of-hours GP service. In England, Wales and Scotland, you can call <a href="tel:111">111</a>; in Northern Ireland, find your local out-of-hours GP service.</p>
+              </section>
+              <section className="guide-home-step guide-home-step-urgent">
               <h3>If the death was unexpected and has not been confirmed</h3><p>Call <a href="tel:999">999</a> immediately. Follow the call handler’s instructions. The emergency services will explain what happens next.</p>
+              </section>
               <p>Confirming a death and preparing the medical certificate are separate steps. You can ask a funeral director for advice before confirmation, but they will need to know when the person can be moved.</p>
               <div className="guide-links"><External href="https://www.humber.nhs.uk/leaflet-library/palliative-care-end-of-life-information-booklet/">NHS: expected death at home</External><External href="https://www.nidirect.gov.uk/articles/gp-out-hours-service">Northern Ireland out-of-hours GPs</External><External href="https://www.nidirect.gov.uk/articles/when-someone-dies-home">Unexpected death at home · Northern Ireland</External></div>
             </div></details>

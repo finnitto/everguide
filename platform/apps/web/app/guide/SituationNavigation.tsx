@@ -33,9 +33,16 @@ export default function SituationNavigation() {
           // Native details opens after the click. Measure the expanded card
           // on the next frame, leaving focus on the original summary.
           situationFrame = requestAnimationFrame(() => {
-            const bounds = card.getBoundingClientRect();
-            if (card.open && bounds.bottom > window.innerHeight - 16 && bounds.top > 16) {
-              card.scrollIntoView({block: "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+            if (!card.open) return;
+            const content = card.querySelector(":scope > div");
+            if (!content) return;
+            const bounds = content.getBoundingClientRect();
+            const firstInstructionBottom = Math.min(bounds.bottom, bounds.top + 150);
+            const hidden = firstInstructionBottom - (window.innerHeight - 20);
+            const scrollRoom = Math.max(0, card.getBoundingClientRect().top - 16);
+            const distance = Math.min(hidden, scrollRoom);
+            if (distance > 0) {
+              window.scrollBy({top: distance, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
                 ? "instant" : "smooth"});
             }
           });
