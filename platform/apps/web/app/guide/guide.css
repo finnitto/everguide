@@ -12,7 +12,7 @@
 .guide-now a,.guide-access a{color:#236a46;font-weight:700;text-decoration:underline;text-underline-offset:3px}
 .guide-situations{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:17px;align-items:start}
 .guide-situations details{border:1px solid #dcebe0;border-radius:12px;background:#fff}
-.guide-situations summary{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:15px;cursor:pointer;color:#204d38;font-size:14px;font-weight:700;list-style:none}
+.guide-situations :is(summary,.guide-situation-trigger){display:flex;justify-content:space-between;align-items:center;gap:12px;padding:15px;cursor:pointer;color:#204d38;font-size:14px;font-weight:700;list-style:none}
 .guide-situations summary::-webkit-details-marker{display:none}
 .guide-situations details[open] summary span{transform:rotate(45deg)}
 .guide-situations details>div{padding:0 15px 15px;color:#395b48;font-size:13px;line-height:1.65}
@@ -89,8 +89,8 @@
 .guide-situation-column{display:grid;gap:12px;min-width:0}
 .guide-situations details{overflow:hidden;border-color:#dfece1;border-radius:14px;background:#f9fcf9;transition:border-color .18s,box-shadow .18s}
 .guide-situations details:hover,.guide-situations details[open]{border-color:#a5c9af;background:#fff;box-shadow:0 8px 25px #2a5d3d0a}
-.guide-situations summary{justify-content:flex-start;gap:12px;min-height:76px;padding:14px;color:#254e3a;font-size:14px}
-.guide-situations summary:focus-visible{outline:3px solid #78b38e;outline-offset:-4px;border-radius:13px}
+.guide-situations :is(summary,.guide-situation-trigger){justify-content:flex-start;gap:12px;min-height:76px;padding:14px;color:#254e3a;font-size:14px}
+.guide-situations :is(summary,.guide-situation-trigger):focus-visible{outline:3px solid #78b38e;outline-offset:-4px;border-radius:13px}
 .guide-situations .situation-icon{display:grid;place-items:center;width:42px;height:42px;flex:none;border-radius:12px;background:#e9f4eb;color:#5e9470}
 .guide-situations .situation-icon svg{width:21px;height:21px}
 .guide-situations .situation-title{display:block;flex:1;line-height:1.3}
@@ -142,7 +142,7 @@
 .guide-hero h1{color:#203d31}
 .guide-hero-copy>p:not(.directory-eyebrow){font-size:16px;color:#496656}
 .guide-now-heading p:last-child,.guide-stage-title p:last-child{font-size:15px;color:#4c6656}
-.guide-situations summary{min-height:82px;font-size:15px}
+.guide-situations :is(summary,.guide-situation-trigger){min-height:82px;font-size:15px}
 .guide-situations .situation-title small{font-size:13px;color:#4b6254}
 .guide-situations details>div{font-size:16px;line-height:1.7}
 .guide-situations h3{font-size:15px}
@@ -226,7 +226,7 @@
 .personal-checklist .checklist-group .checklist-task-link:hover,.personal-checklist .checklist-group .checklist-task-link:focus-visible{border-color:#86b396;background:#e3f2e6;color:#205b3a}
 .checklist-task-link::after{content:attr(data-tooltip);position:absolute;z-index:5;right:calc(100% + 9px);top:50%;transform:translateY(-50%);padding:7px 10px;border-radius:8px;background:#244b39;color:#fff;font-size:12px;font-weight:600;line-height:1.2;white-space:nowrap;opacity:0;visibility:hidden;pointer-events:none;box-shadow:0 5px 15px #173e3220}
 .checklist-task-link:hover::after,.checklist-task-link:focus-visible::after{opacity:1;visibility:visible}
-.guide-situations details{scroll-margin-top:24px}
+.guide-situations :is(details,.guide-situation-card){scroll-margin-top:24px}
 @media(max-width:600px){.personal-checklist .checklist-group li{flex-direction:row;gap:8px}.personal-checklist .checklist-group .checklist-task-link{margin-left:0}}
 @supports (interpolate-size: allow-keywords){
   .checklist-group{interpolate-size:allow-keywords}
@@ -249,7 +249,7 @@
 .guide-journey-sidebar .guide-situations{grid-template-columns:1fr;gap:8px;margin-top:14px}
 .guide-journey-sidebar .guide-situation-column{gap:8px}
 .guide-journey-sidebar .guide-situations details{border-radius:12px;box-shadow:none}
-.guide-journey-sidebar .guide-situations summary{min-height:62px;padding:10px;font-size:13px}
+.guide-journey-sidebar .guide-situations :is(summary,.guide-situation-trigger){min-height:62px;padding:10px;font-size:13px}
 .guide-journey-sidebar .situation-icon{width:36px;height:36px;border-radius:10px}
 .guide-journey-sidebar .situation-icon svg{width:19px;height:19px}
 .guide-journey-sidebar .situation-title small{font-size:12px}
@@ -409,7 +409,7 @@
   }
   .guide-intro-layout .guide-hero { padding-bottom: 0; }
   .guide-intro-layout .guide-now { min-width: 0; container-type: inline-size; }
-  .guide-intro-layout .guide-situations summary {
+  .guide-intro-layout .guide-situations :is(summary,.guide-situation-trigger) {
     gap: 6px;
     padding: 9px;
     min-height: 74px;
@@ -430,3 +430,52 @@
 .guide-home-step h3,
 .guide-home-step p:last-child,
 .guide-home-guidance > p { margin: 0; }
+
+.guide-page .guide-situation-trigger {
+  width: 100%;
+  text-align: left;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 4px 20px rgb(0 0 0 / 4%);
+}
+.guide-page .guide-situation-trigger:hover { border-color: #a8c6b2; background: #f9fcf8; }
+.guide-page .guide-situation-dialog {
+  box-sizing: border-box;
+  width: min(640px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0;
+  border: 1px solid #dcebe0;
+  border-radius: 18px;
+  color: #203d31;
+  background: #fff;
+  box-shadow: 0 20px 60px rgb(16 37 32 / 18%);
+}
+.guide-situation-dialog::backdrop { background: rgb(16 37 32 / 55%); }
+body:has(.guide-situation-dialog[open]) { overflow: hidden; }
+.guide-dialog-heading {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px clamp(16px, 5vw, 28px);
+  border-bottom: 1px solid #e2ebe3;
+  background: #fff;
+}
+.guide-dialog-heading h2 { margin: 0; font-size: clamp(20px, 4vw, 26px); }
+.guide-dialog-close {
+  padding: 8px 12px;
+  border: 1px solid #a8c6b2;
+  border-radius: 8px;
+  background: #f4f8f3;
+  color: #234e37;
+  cursor: pointer;
+}
+.guide-dialog-content { padding: 16px clamp(16px, 5vw, 28px) 24px; line-height: 1.65; }
+.guide-dialog-content > p:first-child { margin-top: 0; }
+.guide-dialog-content .guide-home-guidance { padding: 0; }
+.guide-dialog-content a { text-decoration: underline; text-underline-offset: 3px; }

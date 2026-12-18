@@ -4,7 +4,7 @@ import type { Metadata } from "next";
 import PersonalChecklist from "./PersonalChecklist";
 import PublicNav from "../PublicNav";
 import LegacyGuideLinks from "./LegacyGuideLinks";
-import SituationNavigation from "./SituationNavigation";
+import SituationCard from "./SituationCard";
 import "./guide.css";
 
 export const metadata: Metadata = {
@@ -28,7 +28,6 @@ function SituationIcon({ type }: { type: "home" | "hospital" | "care" | "abroad"
 
 export default function GuidePage() {
   return <main className="directory-page guide-page">
-    <SituationNavigation />
     <LegacyGuideLinks />
     <PublicNav current="guide" />
     <div className="guide-shell">
@@ -45,7 +44,7 @@ export default function GuidePage() {
           <div className="guide-now-heading"><div><p className="directory-eyebrow"><span /> A PLACE TO BEGIN</p><h2 id="right-now-heading">What should I do now?</h2><p>Choose where the person died to see the first steps for your situation.</p></div></div>
           <div className="guide-situations">
             <div className="guide-situation-column">
-            <details><summary><SituationIcon type="home"/><span className="situation-title">At home<small>Expected or unexpected</small></span><span className="situation-toggle" aria-hidden="true">+</span></summary><div className="guide-home-guidance">
+            <SituationCard id="guide-home" title="At home" subtitle="Expected or unexpected" icon={<SituationIcon type="home"/>}><div className="guide-home-guidance">
               <section className="guide-home-step">
               <h3>If the death was expected</h3><p>Contact the person’s GP, community nurse or the care team looking after them. A healthcare professional will confirm the death. You can spend time with the person while you wait.</p>
               <p>If the team is unavailable, use the local out-of-hours GP service. In England, Wales and Scotland, you can call <a href="tel:111">111</a>; in Northern Ireland, find your local out-of-hours GP service.</p>
@@ -55,11 +54,11 @@ export default function GuidePage() {
               </section>
               <p>Confirming a death and preparing the medical certificate are separate steps. You can ask a funeral director for advice before confirmation, but they will need to know when the person can be moved.</p>
               <div className="guide-links"><External href="https://www.humber.nhs.uk/leaflet-library/palliative-care-end-of-life-information-booklet/">NHS: expected death at home</External><External href="https://www.nidirect.gov.uk/articles/gp-out-hours-service">Northern Ireland out-of-hours GPs</External><External href="https://www.nidirect.gov.uk/articles/when-someone-dies-home">Unexpected death at home · Northern Ireland</External></div>
-            </div></details>
-            <details><summary><SituationIcon type="hospital"/><span className="situation-title">In hospital<small>Speak to the ward team</small></span><span className="situation-toggle" aria-hidden="true">+</span></summary><div><p>Speak to the ward team or hospital bereavement office. They can explain how the person is being cared for, the paperwork and whom to contact next. Ask them about any urgent cultural or religious wishes.</p><p>The hospital can tell you when your chosen funeral director, if you use one, can arrange to collect the person.</p><External href="https://www.northerncarealliance.nhs.uk/patient-information/patient-leaflets/bereavement-important-information-bereaved-family-and-friends">NHS: information for bereaved families</External></div></details>
+            </div></SituationCard>
+            <SituationCard id="guide-hospital" title="In hospital" subtitle="Speak to the ward team" icon={<SituationIcon type="hospital"/>}><p>Speak to the ward team or hospital bereavement office. They can explain how the person is being cared for, the paperwork and whom to contact next. Ask them about any urgent cultural or religious wishes.</p><p>The hospital can tell you when your chosen funeral director, if you use one, can arrange to collect the person.</p><External href="https://www.northerncarealliance.nhs.uk/patient-information/patient-leaflets/bereavement-important-information-bereaved-family-and-friends">NHS: information for bereaved families</External></SituationCard>
             </div><div className="guide-situation-column">
-            <details><summary><SituationIcon type="care"/><span className="situation-title">In a care home or hospice<small>Staff can guide you</small></span><span className="situation-toggle" aria-hidden="true">+</span></summary><div><p>Speak to the staff. They will contact the appropriate healthcare professional and explain how the person will be cared for. Tell them about any time-sensitive wishes and ask when arrangements for their care can be made.</p><p>If an unexpected death needs further investigation, the staff and authorities will explain the next steps.</p><External href="https://www.nidirect.gov.uk/articles/when-someone-dies-hospital-or-care-home">Guidance on deaths in a hospital or care home</External></div></details>
-            <details id="guide-abroad"><summary><SituationIcon type="abroad"/><span className="situation-title">Outside the UK<small>Guidance for a death abroad</small></span><span className="situation-toggle" aria-hidden="true">+</span></summary><div><p>Contact the relevant local authorities and the person’s travel insurer as soon as you can. The insurer may help with local arrangements or the cost of bringing the person home. The British embassy or consulate can explain what help is available.</p><p>The death must be registered in the country where it happened. Rules and documents vary by country; check official advice before making arrangements. If the person normally lived in England, Scotland or Wales and was abroad temporarily, ask a register office whether Tell Us Once can be used.</p><div className="guide-links"><Link href="/services?category=repatriation#service-search">Find repatriation specialists</Link><External href="https://www.gov.uk/guidance/what-to-do-when-someone-dies-abroad">GOV.UK: when someone dies abroad</External><External href="https://www.gov.uk/government/collections/death-abroad-bereavement-packs">Advice by country</External><External href="https://www.gov.uk/after-a-death/death-abroad">Reporting a death abroad</External></div></div></details>
+            <SituationCard id="guide-care" title="In a care home or hospice" subtitle="Staff can guide you" icon={<SituationIcon type="care"/>}><p>Speak to the staff. They will contact the appropriate healthcare professional and explain how the person will be cared for. Tell them about any time-sensitive wishes and ask when arrangements for their care can be made.</p><p>If an unexpected death needs further investigation, the staff and authorities will explain the next steps.</p><External href="https://www.nidirect.gov.uk/articles/when-someone-dies-hospital-or-care-home">Guidance on deaths in a hospital or care home</External></SituationCard>
+            <SituationCard id="guide-abroad" title="Outside the UK" subtitle="Guidance for a death abroad" icon={<SituationIcon type="abroad"/>}><p>Contact the relevant local authorities and the person’s travel insurer as soon as you can. The insurer may help with local arrangements or the cost of bringing the person home. The British embassy or consulate can explain what help is available.</p><p>The death must be registered in the country where it happened. Rules and documents vary by country; check official advice before making arrangements. If the person normally lived in England, Scotland or Wales and was abroad temporarily, ask a register office whether Tell Us Once can be used.</p><div className="guide-links"><Link href="/services?category=repatriation#service-search">Find repatriation specialists</Link><External href="https://www.gov.uk/guidance/what-to-do-when-someone-dies-abroad">GOV.UK: when someone dies abroad</External><External href="https://www.gov.uk/government/collections/death-abroad-bereavement-packs">Advice by country</External><External href="https://www.gov.uk/after-a-death/death-abroad">Reporting a death abroad</External></div></SituationCard>
             </div>
           </div>
         </section>
