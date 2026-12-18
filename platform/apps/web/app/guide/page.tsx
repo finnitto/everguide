@@ -44,7 +44,7 @@ export default function GuidePage() {
           <div className="guide-now-heading"><div><p className="directory-eyebrow"><span /> A PLACE TO BEGIN</p><h2 id="right-now-heading">What should I do now?</h2><p>Choose where the person died to see the first steps for your situation.</p></div></div>
           <div className="guide-situations">
             <div className="guide-situation-column">
-            <SituationCard id="guide-home" title="At home" subtitle="Expected or unexpected" icon={<SituationIcon type="home"/>}><div className="guide-home-guidance">
+            <SituationCard id="guide-at-home" title="At home" subtitle="Expected or unexpected" icon={<SituationIcon type="home"/>}><div className="guide-home-guidance">
               <section className="guide-home-step">
               <h3>If the death was expected</h3><p>Contact the person’s GP, community nurse or the care team looking after them. A healthcare professional will confirm the death. You can spend time with the person while you wait.</p>
               <p>If the team is unavailable, use the local out-of-hours GP service. In England, Wales and Scotland, you can call <a href="tel:111">111</a>; in Northern Ireland, find your local out-of-hours GP service.</p>
