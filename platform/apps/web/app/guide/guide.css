@@ -408,12 +408,20 @@
     align-items: start;
   }
   .guide-intro-layout .guide-hero { padding-bottom: 0; }
-  .guide-intro-layout .guide-now { min-width: 0; }
-  .guide-intro-layout .guide-situations summary { gap: 8px; padding: 12px; }
-  .guide-intro-layout .guide-situations .situation-icon { width: 34px; height: 34px; }
-}
-@media (min-width: 901px) and (max-width: 1120px) {
-  .guide-intro-layout .guide-situations { grid-template-columns: minmax(0, 1fr); }
+  .guide-intro-layout .guide-now { min-width: 0; container-type: inline-size; }
+  .guide-intro-layout .guide-situations summary {
+    gap: 6px;
+    padding: 9px;
+    min-height: 74px;
+    font-size: 14px;
+  }
+  .guide-intro-layout .guide-situations .situation-title { min-width: 0; }
+  .guide-intro-layout .guide-situations .situation-title small { font-size: 12px; }
+  .guide-intro-layout .guide-situations .situation-icon { width: 32px; height: 32px; }
+  .guide-intro-layout .guide-situations .situation-toggle { width: 24px; height: 24px; }
+  @container (max-width: 455px) {
+    .guide-intro-layout .guide-situations { grid-template-columns: minmax(0, 1fr); }
+  }
 }
 
 .guide-page .guide-situations .guide-home-guidance { display: grid; gap: 10px; padding: 0 14px 14px; }
