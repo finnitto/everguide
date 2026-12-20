@@ -123,9 +123,6 @@
 @media(max-width:700px){.public-home .home-intro{padding-top:30px;padding-bottom:38px}.public-home .home-cards article{min-height:0;padding:20px}}
 
 /* Give the homepage checklist the same comfortable reading width as the guide. */
-.home-checklist{max-width:1440px;margin:0 auto;padding:0 clamp(24px,6vw,90px) 12px}
-.home-checklist .personal-checklist{max-width:930px;margin:0 auto 46px}
-@media(max-width:700px){.home-checklist{padding:0 22px 8px}.home-checklist .personal-checklist{margin-bottom:32px}}
 
 /* Listing evidence, questions and comparison tools. */
 .listing-trust,.provider-questions{margin:14px 0;padding:13px 15px;border:1px solid #e0ebe0;border-radius:13px;background:rgba(246,250,245,.86);color:#385d47}

@@ -92,3 +92,41 @@
   .hero-copy .home-reassurance{gap:6px}
 }
 @media (prefers-reduced-motion:reduce){.public-home .home-cards article{transition:none}.public-home .home-cards article:has(.home-card-main:hover){transform:none}}
+
+.public-home .home-local { padding-block: 28px 32px; }
+.home-checklist-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px 24px;
+  max-width: 1440px;
+  margin: 0 auto 26px;
+  padding-inline: clamp(22px, 6vw, 90px);
+}
+.home-checklist-link h2 { margin: 0; font-size: 20px; }
+.home-checklist-link p { margin: 4px 0 0; color: #496956; line-height: 1.5; }
+.home-checklist-link a {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid #a9c6b1;
+  border-radius: 10px;
+  color: #205542;
+  font-weight: 700;
+  text-decoration: none;
+}
+.home-checklist-link a:hover { background: #edf5ed; }
+@media (max-width: 700px) {
+  .home-checklist-link { align-items: flex-start; flex-direction: column; }
+  .public-home .home-local { padding-block: 24px 28px; }
+}
+@media (max-width: 650px) {
+  .public-home .home-hero-inner { min-height: 0; gap: 16px; padding-top: 24px; padding-bottom: 18px; }
+  .public-home .hero-copy h1 { font-size: clamp(34px, 9vw, 43px); }
+  .public-home .hero-description { margin-top: 12px; }
+  .public-home .home-hero-actions { gap: 8px; margin-top: 16px; }
+  .public-home .home-hero-actions a { min-height: 44px; padding: 9px 12px; }
+  .public-home .hero-art { min-height: 0; height: clamp(128px, 36vw, 184px); margin: 0; border-radius: 16px; }
+}
