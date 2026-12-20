@@ -5,7 +5,17 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { guideHref } from "./guideRoutes";
 
-const storageKey = "everguide-personal-checklist-v1";
+const legacyStorageKey = "everguide-personal-checklist-v1";
+const storageKey = "everguide-personal-checklist-v2";
+
+type Progress = { completed: string[]; skipped: string[] };
+type TaskStatus = "completed" | "skipped" | "unmarked";
+const emptyProgress: Progress = { completed: [], skipped: [] };
+
+function savedIds(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter((id): id is string => typeof id === "string" && validIds.has(id)))];
+}
 
 type ChecklistTask = { id: string; label: string; note?: string };
 type ChecklistGroup = {
@@ -147,7 +157,7 @@ const guidanceNames: Record<string, string> = {
 };
 
 export default function PersonalChecklist() {
-  const [checked, setChecked] = useState<string[]>([]);
+  const [progress, setProgress] = useState<Progress>(emptyProgress);
   const [loaded, setLoaded] = useState(false);
   const [remainingOnly, setRemainingOnly] = useState(false);
   const [storageAvailable, setStorageAvailable] = useState(true);
@@ -158,8 +168,14 @@ export default function PersonalChecklist() {
   useEffect(() => {
     try {
       const raw = window.localStorage.getItem(storageKey);
-      const saved: unknown = raw ? JSON.parse(raw) : [];
-      if (Array.isArray(saved)) setChecked([...new Set(saved.filter((item): item is string => typeof item === "string" && validIds.has(item)))]);
+      if (raw) {
+        const saved = JSON.parse(raw);
+        const completed = savedIds(saved?.completed);
+        setProgress({ completed, skipped: savedIds(saved?.skipped).filter(id => !completed.includes(id)) });
+      } else {
+        const legacy = window.localStorage.getItem(legacyStorageKey);
+        setProgress({ completed: savedIds(legacy ? JSON.parse(legacy) : []), skipped: [] });
+      }
     } catch {
       setStorageAvailable(false);
     }
@@ -170,11 +186,7 @@ export default function PersonalChecklist() {
     try {
       const id = new URLSearchParams(window.location.search).get("task");
       if (!id || !validIds.has(id)) return;
-      setActiveId(id);
-      setShowGuidance(true);
-      const button = document.getElementById(`checklist-task-${id}`);
-      const group = button?.closest("details");
-      if (group) group.open = true;
+      selectTask(id);
     } catch { /* The checklist remains usable without a return target. */ }
   }, []);
 
@@ -186,7 +198,8 @@ export default function PersonalChecklist() {
     setShowGuidance(false);
     requestAnimationFrame(() => {
       const button = document.getElementById(`checklist-task-${activeId}`);
-      (button ?? document.getElementById("checklist-heading"))?.focus();
+      const summary = document.getElementById(`checklist-group-${activeGroup?.id}`)?.querySelector("summary");
+      (button ?? summary ?? document.getElementById("checklist-heading"))?.focus();
     });
   }
 
@@ -199,9 +212,15 @@ export default function PersonalChecklist() {
     } catch { /* Navigation still works when storage is unavailable. */ }
   }
 
-  function update(id: string, selected: boolean) {
-    const next = selected ? [...checked.filter(item => item !== id), id] : checked.filter(item => item !== id);
-    setChecked(next);
+  function selectTask(id: string) {
+    const group = document.getElementById(`checklist-task-${id}`)?.closest("details");
+    if (group) group.open = true;
+    setActiveId(id);
+    setShowGuidance(true);
+  }
+
+  function saveProgress(next: Progress) {
+    setProgress(next);
     try {
       window.localStorage.setItem(storageKey, JSON.stringify(next));
       setStorageAvailable(true);
@@ -210,76 +229,97 @@ export default function PersonalChecklist() {
     }
   }
 
-  function clear() {
-    setChecked([]);
-    try {
-      window.localStorage.removeItem(storageKey);
-      setStorageAvailable(true);
-    } catch {
-      setStorageAvailable(false);
-    }
+  function update(id: string, status: TaskStatus) {
+    const completed = progress.completed.filter(item => item !== id);
+    const skipped = progress.skipped.filter(item => item !== id);
+    if (status === "completed") completed.push(id);
+    if (status === "skipped") skipped.push(id);
+    saveProgress({ completed, skipped });
   }
 
-  const markedCount = tasks.filter(task => checked.includes(task.id)).length;
+  function taskStatus(id: string): TaskStatus {
+    if (progress.completed.includes(id)) return "completed";
+    if (progress.skipped.includes(id)) return "skipped";
+    return "unmarked";
+  }
 
-  const activeTask = tasks.find(task => task.id === activeId) ?? tasks[0];
+  const markedCount = progress.completed.length;
+  const skippedCount = progress.skipped.length;
+  const activeIndex = tasks.findIndex(task => task.id === activeId);
+  const activeTask = tasks[activeIndex];
   const activeGroup = groups.find(group => group.tasks.includes(activeTask));
+  const activeStatus = taskStatus(activeId);
+  const nextTask = tasks.slice(activeIndex + 1).find(task => taskStatus(task.id) === "unmarked");
   const target = guidanceByTask[activeTask.id];
 
   return <><section className={`personal-checklist focused-checklist${showGuidance ? " showing-guidance" : ""}`} id="checklist" aria-labelledby="checklist-heading">
     <div className="checklist-heading">
       <div><Link href="/guide">← Practical guide</Link><h1 id="checklist-heading" tabIndex={-1}>Your checklist</h1><p>Choose a task to read its guidance. Skip any steps that do not apply.</p></div>
     </div>
-    {markedCount > 0 && <>
-    <div className="checklist-progress-label"><span>Your progress</span><span aria-live="polite">{markedCount} of {tasks.length} marked</span></div>
-    <div className="checklist-progress" role="progressbar" aria-label="Checklist progress" aria-valuemin={0} aria-valuemax={tasks.length} aria-valuenow={markedCount}><span style={{width: `${markedCount / tasks.length * 100}%`}} /></div>
+    {markedCount + skippedCount > 0 && <>
+    <div className="checklist-progress-label"><span>Your progress</span><span aria-live="polite">{markedCount} of {tasks.length - skippedCount} applicable tasks complete{skippedCount > 0 && ` · ${skippedCount} not applicable`}</span></div>
+    <div className="checklist-progress" role="progressbar" aria-label="Checklist progress" aria-valuemin={0} aria-valuemax={Math.max(1, tasks.length - skippedCount)} aria-valuenow={markedCount}><span style={{width: `${markedCount / Math.max(1, tasks.length - skippedCount) * 100}%`}} /></div>
     </>}
-    <div className="checklist-tools">
-      <p>Skip any steps that do not apply.</p>
+    <div className="checklist-tools focused-checklist-tools">
       <div className="checklist-actions">
         <button type="button" className="checklist-filter" onClick={() => window.print()}>Print checklist</button>
         <button type="button" className="checklist-filter" aria-pressed={remainingOnly} onClick={() => setRemainingOnly(value => !value)}>
-          {remainingOnly ? "Showing unmarked steps" : "Show unmarked steps"}
+          {remainingOnly ? "Showing remaining tasks" : "Show remaining tasks"}
         </button>
       </div>
     </div>
 
     <div className="focused-checklist-layout"><div className="focused-checklist-tasks"><div className="checklist-groups">{groups.map(group => {
-      const completed = group.tasks.filter(task => checked.includes(task.id)).length;
-      return <details className="checklist-group" data-group={group.id} key={group.id} open={group.id === groups[0].id || undefined}>
-        <summary><span className="checklist-group-title">{group.title}<small>{completed ? `${completed} of ${group.tasks.length} marked` : `${group.tasks.length} ${group.tasks.length === 1 ? "step" : "steps"}`}</small></span><span className="checklist-group-toggle" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></summary>
+      const completed = group.tasks.filter(task => taskStatus(task.id) === "completed").length;
+      const skipped = group.tasks.filter(task => taskStatus(task.id) === "skipped").length;
+      const applicable = group.tasks.length - skipped;
+      const visibleTasks = remainingOnly ? group.tasks.filter(task => taskStatus(task.id) === "unmarked") : group.tasks;
+      return <details className="checklist-group" id={`checklist-group-${group.id}`} key={group.id} open={group.id === groups[0].id || undefined}>
+        <summary><span className="checklist-group-title">{group.title}<small>{completed} of {applicable} complete{skipped > 0 && ` · ${skipped} not applicable`}</small>
+          <span className="checklist-section-progress" aria-hidden="true"><span style={{width: `${completed / Math.max(1, applicable) * 100}%`}} /></span></span><span className="checklist-group-toggle" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></summary>
         <div className="checklist-group-content"><p>{group.description}</p>
-          <ul>{group.tasks.filter(task => !remainingOnly || !checked.includes(task.id)).map(task =>
+          <ul>{visibleTasks.map(task =>
             <li key={task.id}>
-              <input type="checkbox" aria-label={`Mark ${task.label} complete`} checked={checked.includes(task.id)} disabled={!loaded}
-                onChange={event => update(task.id, event.currentTarget.checked)} />
+              <input type="checkbox" aria-label={`Mark ${task.label} complete`} checked={taskStatus(task.id) === "completed"} disabled={!loaded || taskStatus(task.id) === "skipped"}
+                onChange={event => update(task.id, event.currentTarget.checked ? "completed" : "unmarked")} />
               <button type="button" id={`checklist-task-${task.id}`} aria-current={activeId === task.id ? "true" : undefined}
-                onClick={() => { setActiveId(task.id); setShowGuidance(true); }}>{task.label}</button>
-            </li>)}</ul>{remainingOnly && completed === group.tasks.length && <p className="checklist-complete">All steps in this section are marked.</p>}
+                onClick={() => selectTask(task.id)}>{task.label}{taskStatus(task.id) === "skipped" && <small>Not applicable</small>}</button>
+            </li>)}</ul>{remainingOnly && visibleTasks.length === 0 && <p className="checklist-complete">No remaining tasks in this section.</p>}
           <div className="checklist-resources" aria-label={`Helpful links: ${group.title}`}>{group.links.map(link => <a key={link.href} href={link.href.startsWith("#") ? guideHref(link.href.slice(1)) : link.href} {...(link.href.startsWith("https://") ? {target:"_blank", rel:"noreferrer"} : {})}>{link.label}{link.href.startsWith("https://") && <span className="sr-only"> (opens in a new tab)</span>}</a>)}</div>
         </div>
       </details>;
     })}</div></div>
     <article className="focused-checklist-reading" aria-labelledby="checklist-guidance-heading">
-      <button type="button" className="checklist-filter checklist-mobile-back" onClick={returnToTasks}>← Back to checklist</button>
+      <button type="button" className="checklist-filter checklist-view-back" onClick={returnToTasks}>← Back to checklist</button>
       <p>{activeGroup?.title}</p>
       <h2 id="checklist-guidance-heading" ref={guidanceHeading} tabIndex={-1}>{activeTask.label}</h2>
       {activeTask.note && <p>{activeTask.note}</p>}
       <a href={guideHref(target)} onClick={rememberReturn}>Read the guide: {guidanceNames[target]} →</a>
-      <div><button type="button" className="checklist-filter" disabled={!loaded}
-        onClick={() => update(activeTask.id, !checked.includes(activeTask.id))}>
-        {checked.includes(activeTask.id) ? "Mark as incomplete" : "Mark as complete"}
-      </button></div>
+      <p className="checklist-task-state" role="status">
+        {activeStatus === "completed" ? "Complete" : activeStatus === "skipped" ? "Not applicable" : "To do"}
+      </p>
+      <div className="checklist-reading-actions">
+        {activeStatus !== "skipped" && <button type="button" className="checklist-filter" disabled={!loaded}
+          onClick={() => update(activeId, activeStatus === "completed" ? "unmarked" : "completed")}>
+          {activeStatus === "completed" ? "Mark as incomplete" : "Mark as complete"}
+        </button>}
+        <button type="button" className="checklist-filter" disabled={!loaded}
+          onClick={() => update(activeId, activeStatus === "skipped" ? "unmarked" : "skipped")}>
+          {activeStatus === "skipped" ? "Mark as applicable" : "Not applicable"}
+        </button>
+        {nextTask && <button type="button" className="checklist-filter checklist-next-task"
+          disabled={!loaded} onClick={() => selectTask(nextTask.id)}>Next task <span aria-hidden="true">→</span></button>}
+      </div>
     </article></div>
-    <p className="checklist-privacy">{storageAvailable ? "Your ticks are saved in this browser on this device and are not sent to Waylanta. Anyone using this browser can see them. Clearing browser data removes them." : "Your browser could not save your ticks. They will be lost when you close this page."}</p>
-    <button type="button" onClick={clear} disabled={!loaded || checked.length === 0}>Clear checklist</button>
+    <p className="checklist-privacy">{storageAvailable ? "Your progress is saved in this browser on this device and are not sent to Waylanta. Anyone using this browser can see them. Clearing browser data removes them." : "Your browser could not save your progress. They will be lost when you close this page."}</p>
+    <button type="button" onClick={() => saveProgress(emptyProgress)} disabled={!loaded || markedCount + skippedCount === 0}>Clear checklist</button>
   </section>
   {loaded && createPortal(<section className="guide-print-checklist">
     <h1>Waylanta checklist</h1>
-    <p>{markedCount} of {tasks.length} marked. Skip steps that do not apply.</p>
+    <p>{markedCount} of {tasks.length - skippedCount} applicable tasks complete. {skippedCount} not applicable.</p>
     {groups.map(group => <section key={group.id}>
       <h2>{group.title}</h2>
-      <ul>{group.tasks.map(task => <li key={task.id}>{checked.includes(task.id) ? "☑" : "☐"} {task.label}</li>)}</ul>
+      <ul>{group.tasks.map(task => <li key={task.id}>{taskStatus(task.id) === "completed" ? "☑" : taskStatus(task.id) === "skipped" ? "Not applicable ·" : "☐"} {task.label}</li>)}</ul>
     </section>)}
   </section>, document.body)}
   </>;

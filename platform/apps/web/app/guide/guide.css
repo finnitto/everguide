@@ -506,17 +506,18 @@ body:has(.guide-situation-dialog[open]) { overflow: hidden; }
   .guide-page .guide-intro-layout .guide-situations { margin-top: 12px; }
 }
 
-.focused-checklist-layout {
-  display: grid;
-  grid-template-columns: minmax(240px, 1fr) minmax(0, 1.8fr);
-  align-items: start;
-  gap: clamp(20px, 4vw, 56px);
-}
+.focused-checklist { max-width: 740px; margin-inline: auto; }
+.focused-checklist:not(.showing-guidance) .focused-checklist-reading,
+.focused-checklist.showing-guidance :is(.focused-checklist-tasks, .focused-checklist-tools) { display: none; }
+.focused-checklist .checklist-groups { gap: 0; }
+.focused-checklist .checklist-group { border: 0; border-top: 1px solid #dce9de; border-radius: 0; background: transparent; }
+.focused-checklist .checklist-group summary { padding-inline: 4px; }
+.focused-checklist .checklist-group-content { padding-inline: 4px; }
 .focused-checklist-reading {
   min-width: 0;
   padding: clamp(20px, 3vw, 40px);
   border-radius: 18px;
-  background: #f2f7f2;
+  background: #f6f9f6;
   color: #214939;
 }
 .focused-checklist-reading h2 { margin: 8px 0 16px; }
@@ -537,11 +538,11 @@ body:has(.guide-situation-dialog[open]) { overflow: hidden; }
 }
 .focused-checklist-tasks li button:hover, .focused-checklist-tasks li button[aria-current="true"] { background: #e8f2ea; }
 .focused-checklist-tasks li button[aria-current="true"] { box-shadow: inset 3px 0 #40775d; }
-.checklist-mobile-back { display: none; }
-@media (max-width: 760px) {
-  .focused-checklist-layout { display: block; }
-  .focused-checklist:not(.showing-guidance) .focused-checklist-reading,
-  .focused-checklist.showing-guidance .focused-checklist-tasks { display: none; }
-  .checklist-mobile-back { display: inline-flex; margin-bottom: 16px; }
-  .focused-checklist-reading { scroll-margin-top: 16px; }
-}
+.checklist-view-back { display: inline-flex; margin-bottom: 16px; }
+
+.checklist-section-progress { display: block; height: 4px; width: min(132px, 100%); margin-top: 8px; border-radius: 4px; overflow: hidden; background: #dce9df; }
+.checklist-section-progress > span { display: block; height: 100%; background: #40775d; }
+.focused-checklist-tasks li button small { display: block; color: #536d5c; margin-top: 3px; }
+.checklist-task-state { margin: 0 0 10px; font-size: .875rem; }
+.checklist-reading-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.focused-checklist .checklist-next-task { background: #205542; color: #fff; border-color: #205542; }
