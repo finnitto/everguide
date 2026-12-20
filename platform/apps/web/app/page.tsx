@@ -44,6 +44,7 @@ export default function Home() {
 
     <aside className="home-checklist-link" aria-labelledby="home-checklist-heading">
       <div><h2 id="home-checklist-heading">Your checklist</h2><p>Keep track of practical steps in the Guide, at your own pace.</p></div>
+      {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- Native fragment navigation brings the checklist into view. */}
       <a href="/guide#checklist">Open your checklist <span aria-hidden="true">→</span></a>
     </aside>
 
