@@ -1,7 +1,6 @@
 import { canonical } from "../seo";
 import Link from "next/link";
 import type { Metadata } from "next";
-import PersonalChecklist from "./PersonalChecklist";
 import PublicNav from "../PublicNav";
 import LegacyGuideLinks from "./LegacyGuideLinks";
 import SituationCard from "./SituationCard";
@@ -61,7 +60,7 @@ export default function GuidePage() {
             <SituationCard id="guide-abroad" title="Outside the UK" subtitle="Guidance for a death abroad" icon={<SituationIcon type="abroad"/>}><p>Contact the relevant local authorities and the person’s travel insurer as soon as you can. The insurer may help with local arrangements or the cost of bringing the person home. The British embassy or consulate can explain what help is available.</p><p>The death must be registered in the country where it happened. Rules and documents vary by country; check official advice before making arrangements. If the person normally lived in England, Scotland or Wales and was abroad temporarily, ask a register office whether Tell Us Once can be used.</p><div className="guide-links"><Link href="/services?category=repatriation#service-search">Find repatriation specialists</Link><External href="https://www.gov.uk/guidance/what-to-do-when-someone-dies-abroad">GOV.UK: when someone dies abroad</External><External href="https://www.gov.uk/government/collections/death-abroad-bereavement-packs">Advice by country</External><External href="https://www.gov.uk/after-a-death/death-abroad">Reporting a death abroad</External></div></SituationCard>
             </div>
           </div>
-          <a className="guide-checklist-jump" href="#checklist">Go to your checklist <span aria-hidden="true">↓</span></a>
+          <Link className="guide-checklist-jump" href="/guide/checklist">Go to your checklist <span aria-hidden="true">→</span></Link>
         </section>
       </div>
       <div className="guide-journey-layout"><div className="guide-journey-main">
@@ -69,7 +68,7 @@ export default function GuidePage() {
       <Link className="guide-stage guide-stage-link stage-first" href="/guide/first-days"><div className="guide-stage-summary"><div className="guide-stage-title"><div><h2>The first few days</h2><p>Start with the practical things that may need your attention. You can ask someone to help.</p></div></div><span className="guide-stage-toggle" aria-hidden="true">›</span></div></Link>
       <Link className="guide-stage guide-stage-link stage-before" href="/guide/before-funeral"><div className="guide-stage-summary"><div className="guide-stage-title"><div><h2>Planning the funeral</h2><p>Explore the choices, costs and arrangements that feel right for you and your family.</p></div></div><span className="guide-stage-toggle" aria-hidden="true">›</span></div></Link>
       <Link className="guide-stage guide-stage-link stage-after" href="/guide/after-funeral"><div className="guide-stage-summary"><div className="guide-stage-title"><div><h2>After the funeral</h2><p>Find guidance on the estate, accounts and support. You can explore these whenever you need them.</p></div></div><span className="guide-stage-toggle" aria-hidden="true">›</span></div></Link>
-      </div><div className="guide-journey-checklist"><PersonalChecklist /></div></div>
+      </div><aside className="guide-journey-checklist personal-checklist" id="checklist"><h2>Your checklist</h2><p>Follow the practical steps and keep track of what you’ve done.</p><Link className="guide-checklist-jump" href="/guide/checklist">Open your checklist →</Link></aside></div>
       <aside className="guide-help"><div><p className="directory-eyebrow"><span /> WHEN YOU ARE READY</p><h2>Find local funeral care</h2><p>Explore funeral directors, their details and available prices in your area.</p></div><Link href="/search">Search the directory →</Link></aside>
       <section className="guide-access" aria-labelledby="guide-access-heading"><h2 id="guide-access-heading">Information in other formats</h2><p>Ask the hospital, registrar or funeral director about an interpreter or information in a format that works for you. These external resources may also help:</p><div className="guide-links"><External href="https://signhealth.org.uk/videotags/bereavement/">Bereavement videos in British Sign Language</External><External href="https://www.gov.uk/government/publications/tell-us-once-easy-read-guide">Easy-read guide to Tell Us Once</External></div></section>
       <p className="guide-footnote">This guide is general information. Official processes and eligibility can change; use the linked sources or contact the relevant service for your circumstances.</p>

@@ -1,7 +1,7 @@
 "use client";
 
 import {createPortal} from "react-dom";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { guideHref } from "./guideRoutes";
 
 const storageKey = "everguide-personal-checklist-v1";
@@ -150,6 +150,9 @@ export default function PersonalChecklist() {
   const [loaded, setLoaded] = useState(false);
   const [remainingOnly, setRemainingOnly] = useState(false);
   const [storageAvailable, setStorageAvailable] = useState(true);
+  const [activeId, setActiveId] = useState(tasks[0].id);
+  const [showGuidance, setShowGuidance] = useState(false);
+  const guidanceHeading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
     try {
@@ -164,21 +167,34 @@ export default function PersonalChecklist() {
 
   useEffect(() => {
     try {
-      const saved = JSON.parse(window.sessionStorage.getItem("waylanta-checklist-return") || "null");
-      if (!saved || saved.path !== window.location.pathname || typeof saved.group !== "string") return;
-      const section = Array.from(document.querySelectorAll<HTMLDetailsElement>(".checklist-group"))
-        .find(item => item.dataset.group === saved.group);
-      if (!section) return;
-      section.open = true;
-      if (new URLSearchParams(window.location.search).get("checklist") === saved.group) {
-        requestAnimationFrame(() => section.scrollIntoView({ block: "start", behavior: "instant" }));
-      }
-    } catch { /* The checklist remains usable without session storage. */ }
+      const id = new URLSearchParams(window.location.search).get("task");
+      if (!id || !validIds.has(id)) return;
+      setActiveId(id);
+      setShowGuidance(true);
+      const button = document.getElementById(`checklist-task-${id}`);
+      const group = button?.closest("details");
+      if (group) group.open = true;
+    } catch { /* The checklist remains usable without a return target. */ }
   }, []);
 
-  function rememberReturn(group: string) {
+  useEffect(() => {
+    if (showGuidance) guidanceHeading.current?.focus();
+  }, [activeId, showGuidance]);
+
+  function returnToTasks() {
+    setShowGuidance(false);
+    requestAnimationFrame(() => {
+      const button = document.getElementById(`checklist-task-${activeId}`);
+      (button ?? document.getElementById("checklist-heading"))?.focus();
+    });
+  }
+
+  function rememberReturn() {
     try {
-      window.sessionStorage.setItem("waylanta-checklist-return", JSON.stringify({ path: window.location.pathname, group }));
+      const returnUrl = new URL(window.location.href);
+      returnUrl.searchParams.set("task", activeId);
+      window.history.replaceState(window.history.state, "", returnUrl);
+      window.sessionStorage.setItem("waylanta-checklist-return", JSON.stringify({ path: "/guide/checklist", task: activeId }));
     } catch { /* Navigation still works when storage is unavailable. */ }
   }
 
@@ -205,9 +221,13 @@ export default function PersonalChecklist() {
 
   const markedCount = tasks.filter(task => checked.includes(task.id)).length;
 
-  return <><section className="personal-checklist" id="checklist" aria-labelledby="checklist-heading">
+  const activeTask = tasks.find(task => task.id === activeId) ?? tasks[0];
+  const activeGroup = groups.find(group => group.tasks.includes(activeTask));
+  const target = guidanceByTask[activeTask.id];
+
+  return <><section className={`personal-checklist focused-checklist${showGuidance ? " showing-guidance" : ""}`} id="checklist" aria-labelledby="checklist-heading">
     <div className="checklist-heading">
-      <div><p className="directory-eyebrow"><span /> YOUR OPTIONAL CHECKLIST</p><h2 id="checklist-heading">Your checklist</h2><p>Open a section and tick off steps as you go. Select the book icon to read related guidance.</p></div>
+      <div><a href="/guide">← Practical guide</a><h1 id="checklist-heading" tabIndex={-1}>Your checklist</h1><p>Choose a task to read its guidance. Skip any steps that do not apply.</p></div>
     </div>
     {markedCount > 0 && <>
     <div className="checklist-progress-label"><span>Your progress</span><span aria-live="polite">{markedCount} of {tasks.length} marked</span></div>
@@ -223,16 +243,33 @@ export default function PersonalChecklist() {
       </div>
     </div>
 
-    <div className="checklist-groups">{groups.map(group => {
+    <div className="focused-checklist-layout"><div className="focused-checklist-tasks"><div className="checklist-groups">{groups.map(group => {
       const completed = group.tasks.filter(task => checked.includes(task.id)).length;
-      return <details className="checklist-group" data-group={group.id} key={group.id}>
+      return <details className="checklist-group" data-group={group.id} key={group.id} open={group.id === groups[0].id || undefined}>
         <summary><span className="checklist-group-title">{group.title}<small>{completed ? `${completed} of ${group.tasks.length} marked` : `${group.tasks.length} ${group.tasks.length === 1 ? "step" : "steps"}`}</small></span><span className="checklist-group-toggle" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></summary>
         <div className="checklist-group-content"><p>{group.description}</p>
-          <ul>{group.tasks.filter(task => !remainingOnly || !checked.includes(task.id)).map(task => <li key={task.id}><label><input type="checkbox" checked={checked.includes(task.id)} disabled={!loaded} onChange={event => update(task.id, event.currentTarget.checked)}/><span><strong>{task.label}</strong>{task.note && <small>{task.note}</small>}</span></label><a className="checklist-task-link" onClick={() => rememberReturn(group.id)} href={guideHref(guidanceByTask[task.id])} aria-label={`Read guidance on ${guidanceNames[guidanceByTask[task.id]]}: ${task.label}`} data-tooltip={`Read: ${guidanceNames[guidanceByTask[task.id]]}`}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M12 6.2C9.7 4.5 6.7 4.2 3.5 5.1v13c3.2-.9 6.2-.6 8.5 1.1m0-13c2.3-1.7 5.3-2 8.5-1.1v13c-3.2-.9-6.2-.6-8.5 1.1m0-13v13"/></svg></a></li>)}</ul>{remainingOnly && completed === group.tasks.length && <p className="checklist-complete">All steps in this section are marked.</p>}
+          <ul>{group.tasks.filter(task => !remainingOnly || !checked.includes(task.id)).map(task =>
+            <li key={task.id}>
+              <input type="checkbox" aria-label={`Mark ${task.label} complete`} checked={checked.includes(task.id)} disabled={!loaded}
+                onChange={event => update(task.id, event.currentTarget.checked)} />
+              <button type="button" id={`checklist-task-${task.id}`} aria-current={activeId === task.id ? "true" : undefined}
+                onClick={() => { setActiveId(task.id); setShowGuidance(true); }}>{task.label}</button>
+            </li>)}</ul>{remainingOnly && completed === group.tasks.length && <p className="checklist-complete">All steps in this section are marked.</p>}
           <div className="checklist-resources" aria-label={`Helpful links: ${group.title}`}>{group.links.map(link => <a key={link.href} href={link.href.startsWith("#") ? guideHref(link.href.slice(1)) : link.href} {...(link.href.startsWith("https://") ? {target:"_blank", rel:"noreferrer"} : {})}>{link.label}{link.href.startsWith("https://") && <span className="sr-only"> (opens in a new tab)</span>}</a>)}</div>
         </div>
       </details>;
-    })}</div>
+    })}</div></div>
+    <article className="focused-checklist-reading" aria-labelledby="checklist-guidance-heading">
+      <button type="button" className="checklist-filter checklist-mobile-back" onClick={returnToTasks}>← Back to checklist</button>
+      <p>{activeGroup?.title}</p>
+      <h2 id="checklist-guidance-heading" ref={guidanceHeading} tabIndex={-1}>{activeTask.label}</h2>
+      {activeTask.note && <p>{activeTask.note}</p>}
+      <a href={guideHref(target)} onClick={rememberReturn}>Read the guide: {guidanceNames[target]} →</a>
+      <div><button type="button" className="checklist-filter" disabled={!loaded}
+        onClick={() => update(activeTask.id, !checked.includes(activeTask.id))}>
+        {checked.includes(activeTask.id) ? "Mark as incomplete" : "Mark as complete"}
+      </button></div>
+    </article></div>
     <p className="checklist-privacy">{storageAvailable ? "Your ticks are saved in this browser on this device and are not sent to Waylanta. Anyone using this browser can see them. Clearing browser data removes them." : "Your browser could not save your ticks. They will be lost when you close this page."}</p>
     <button type="button" onClick={clear} disabled={!loaded || checked.length === 0}>Clear checklist</button>
   </section>

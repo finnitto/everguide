@@ -5,13 +5,12 @@ import Link from "next/link";
 
 type Props = { className?: string; children: React.ReactNode };
 export default function ChecklistReturnLink({ className, children }: Props) {
-  const [href, setHref] = useState("/guide#checklist");
+  const [href, setHref] = useState("/guide/checklist");
   useEffect(() => {
     try {
       const saved = JSON.parse(window.sessionStorage.getItem("waylanta-checklist-return") || "null");
-      const allowedGroups = new Set(["immediate", "registration", "notify", "before", "funeral", "estate", "wellbeing"]);
-      if ((saved?.path === "/" || saved?.path === "/guide") && allowedGroups.has(saved.group)) {
-        setHref(`${saved.path}?checklist=${encodeURIComponent(saved.group)}#checklist`);
+      if (saved?.path === "/guide/checklist" && typeof saved.task === "string") {
+        setHref(`/guide/checklist?task=${encodeURIComponent(saved.task)}`);
       }
     } catch { /* Use the guide checklist when storage is unavailable. */ }
   }, []);

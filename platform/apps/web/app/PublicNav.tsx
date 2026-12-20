@@ -23,7 +23,7 @@ export default function PublicNav({ current }: { current: "home" | "guide" | "su
           <Link href="/" aria-current={current === "home" ? "page" : undefined}>Home</Link>
           {links.map(link => <Link key={link.href} href={link.href} aria-current={link.active ? "page" : undefined}>{link.label}</Link>)}
           <Link href="/guide#right-now">Where to start</Link>
-          <Link href="/guide#checklist">Your checklist</Link>
+          <Link href="/guide/checklist">Your checklist</Link>
         </div>
       </details>
     </nav>
