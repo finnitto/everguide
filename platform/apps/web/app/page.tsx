@@ -25,11 +25,21 @@ export default function Home() {
       <div className="hero-art" aria-hidden="true"/>
     </div></section>
     <section className="home-local" aria-labelledby="home-local-heading">
-      <div><p className="home-kicker"><span/> FUNERAL CARE, WHEN YOU ARE READY</p><h2 id="home-local-heading">Explore funeral directors <em>near you.</em></h2><p>Compare local options and available prices, and contact providers directly when it feels right.</p></div>
-      <div><form className="home-search" action="/search" method="get">
-        <div className="search-field"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 4 4"/></svg><label className="sr-only" htmlFor="location">Town, city or postcode</label><input id="location" name="location" placeholder="Enter a town, city or postcode" required minLength={2}/></div>
-        <button type="submit">Find funeral directors <span aria-hidden="true">→</span></button>
-      </form><p className="search-reassurance">You can explore without creating an account.</p><Link href="/services">Explore other services and places →</Link><p><Link href="/locations">Browse funeral directors by area →</Link></p></div>
+      <div className="home-local-copy">
+        <h2 id="home-local-heading">Find funeral directors <em>near you</em></h2>
+        <p>Compare local options and available prices, and contact providers directly.</p>
+      </div>
+      <div className="home-local-actions">
+        <form className="home-search" action="/search" method="get">
+          <div className="search-field"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 4 4"/></svg><label className="sr-only" htmlFor="location">Town, city or postcode</label><input id="location" name="location" placeholder="Town, city or postcode" required minLength={2}/></div>
+          <button type="submit">Find funeral directors <span aria-hidden="true">→</span></button>
+        </form>
+        <p className="search-reassurance">No account needed.</p>
+        <nav className="home-local-links" aria-label="More directory options">
+          <Link href="/services"><span>Explore other services and places</span><span aria-hidden="true">→</span></Link>
+          <Link href="/locations"><span>Browse funeral directors by area</span><span aria-hidden="true">→</span></Link>
+        </nav>
+      </div>
     </section>
 
     <section className="home-intro" id="how-it-works">
