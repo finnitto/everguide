@@ -1,6 +1,7 @@
 "use client";
 
 import {createPortal} from "react-dom";
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { guideHref } from "./guideRoutes";
 
@@ -227,7 +228,7 @@ export default function PersonalChecklist() {
 
   return <><section className={`personal-checklist focused-checklist${showGuidance ? " showing-guidance" : ""}`} id="checklist" aria-labelledby="checklist-heading">
     <div className="checklist-heading">
-      <div><a href="/guide">← Practical guide</a><h1 id="checklist-heading" tabIndex={-1}>Your checklist</h1><p>Choose a task to read its guidance. Skip any steps that do not apply.</p></div>
+      <div><Link href="/guide">← Practical guide</Link><h1 id="checklist-heading" tabIndex={-1}>Your checklist</h1><p>Choose a task to read its guidance. Skip any steps that do not apply.</p></div>
     </div>
     {markedCount > 0 && <>
     <div className="checklist-progress-label"><span>Your progress</span><span aria-live="polite">{markedCount} of {tasks.length} marked</span></div>
