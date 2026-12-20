@@ -11,7 +11,7 @@
 }
 .journey-nav {
   position: relative; z-index: 1001; display: flex; align-items: center; justify-content: space-between;
-  min-height: 74px; gap: 20px; padding: 0 clamp(22px, 5vw, 72px);
+  min-height: 74px; gap: 20px; padding: 0 max(clamp(24px, 6vw, 90px), calc((100% - 1440px) / 2 + 90px));
   border-bottom: 1px solid rgba(214, 228, 216, .8); background: rgba(252, 253, 250, .91);
   backdrop-filter: blur(18px);
 }
@@ -93,7 +93,7 @@
 .modern-pricing .provider-info span, .modern-pricing .provider-info small, .modern-pricing .review-note p { color: #506c5b; font-size: 13px; line-height: 1.6; }
 
 @media(max-width:900px) {
-  .journey-nav { min-height: 68px; padding: 0 20px; }
+  .journey-nav { min-height: 68px; padding: 0 22px; }
   .journey-brand { font-size: 24px; }
   .journey-nav-links { gap: 8px; }
   .journey-nav-links>a:not(.journey-nav-action) { display: none; }
@@ -103,7 +103,8 @@
   .journey-mobile-menu summary::-webkit-details-marker { display: none; }
   .journey-mobile-menu>div { position: absolute; right: 0; top: calc(100% + 8px); min-width: 215px; padding: 7px; border: 1px solid #d6e6db; border-radius: 12px; background: #fff; box-shadow: 0 14px 36px #173e3225; }
   .journey-mobile-menu a { display: block; padding: 12px; border-radius: 8px; color: #285b42; font-size: 14px; }
-  .journey-mobile-menu a:hover, .journey-mobile-menu a:focus-visible { background: #eef7ef; }
+  .journey-mobile-menu a:hover, .journey-mobile-menu a:focus-visible, .journey-mobile-menu a[aria-current="page"] { background: #eef7ef; }
+  .journey-mobile-menu a[aria-current="page"] { text-decoration: underline; text-underline-offset: 3px; }
   .search-page .directory-search { margin-bottom: 32px; }
   .search-page .listing-card { padding: 18px; }
 }

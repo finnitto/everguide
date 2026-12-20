@@ -388,7 +388,6 @@
   .guide-page .guide-journey-checklist .personal-checklist { margin-top: 0; }
 }
 
-.guide-page > .journey-nav { padding-inline: max(clamp(22px, 5vw, 72px), calc((100% - 1400px) / 2 + 72px)); }
 .guide-page .guide-hero { grid-template-columns: minmax(0, 1fr); }
 .guide-page .guide-hero h1 { max-width: 950px; }
 .guide-page .guide-hero h1 em { color: #406d55; }
@@ -485,4 +484,24 @@ body:has(.guide-situation-dialog[open]) { overflow: hidden; }
 .guide-situation-card:has(.guide-situation-dialog[open]) > .guide-situation-trigger {
   border-color: #659c77;
   background: #f1f8f1;
+}
+
+.guide-checklist-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin-top: 8px;
+  color: #245b40;
+  font-size: 14px;
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.guide-page .guide-journey-main .guide-stage-summary { padding: clamp(18px, 2.3vw, 28px); }
+.guide-page .guide-journey-main .guide-stage-title h2 { margin-top: 0; }
+@media (max-width: 700px) {
+  .guide-page .guide-shell { padding-top: 24px; }
+  .guide-page .guide-intro-layout .guide-hero { padding-bottom: 18px; }
+  .guide-page .guide-intro-layout .guide-situations { margin-top: 12px; }
 }
